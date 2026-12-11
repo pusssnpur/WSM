@@ -198,20 +198,29 @@ public sealed partial class MainWindow : Window
         }
 
         using var prog = await _api.GetJsonAsync("/api/setup/progress");
-        bool setupRunning = prog is not null && prog.RootElement.TryGetProperty("running", out var runEl) && runEl.GetBoolean();
-        if (setupRunning && prog is not null)
+        bool setupBusy = prog is not null && prog.RootElement.TryGetProperty("busy", out var busyEl) && busyEl.GetBoolean();
+        string provState = prog is not null && prog.RootElement.TryGetProperty("state", out var stEl) ? (stEl.GetString() ?? "idle") : "idle";
+        string provErr = prog is not null && prog.RootElement.TryGetProperty("error", out var errEl) ? (errEl.GetString() ?? "") : "";
+
+        if (setupBusy && prog is not null)
         {
             int pct = prog.RootElement.TryGetProperty("percent", out var pEl) ? pEl.GetInt32() : 0;
-            string stage = prog.RootElement.TryGetProperty("stage", out var sEl) ? (sEl.GetString() ?? "Setting up macOS...") : "Setting up macOS...";
+            string title = prog.RootElement.TryGetProperty("title", out var tEl) ? (tEl.GetString() ?? "Installing macOS Runtime...") : "Installing macOS Runtime...";
+            string detail = prog.RootElement.TryGetProperty("detail", out var dEl) ? (dEl.GetString() ?? "") : "";
+
             SetupProgress.Visibility = Visibility.Visible;
+            SetupProgress.IsIndeterminate = pct <= 0;
             SetupProgress.Value = pct;
-            SetupNote.Text = $"{stage} ({pct}%)";
+            SetupNote.Text = string.IsNullOrWhiteSpace(detail) ? $"{title} ({pct}%)" : $"{title} ({pct}%) — {detail}";
             StartSetupBtn.IsEnabled = false;
 
-            RuntimeSetupBanner.Title = "Installing macOS Runtime...";
-            RuntimeSetupBanner.Message = $"{stage} ({pct}%)";
+            RuntimeSetupBanner.Title = $"{title} ({pct}%)";
+            RuntimeSetupBanner.Message = string.IsNullOrWhiteSpace(detail) ? "Downloading and configuring macOS runtime..." : detail;
             RuntimeSetupBanner.Severity = InfoBarSeverity.Informational;
+            BannerSetupDetail.Text = $"{pct}% complete";
+            BannerSetupDetail.Visibility = Visibility.Visible;
             BannerSetupProgress.Visibility = Visibility.Visible;
+            BannerSetupProgress.IsIndeterminate = pct <= 0;
             BannerSetupProgress.Value = pct;
             BannerInstallRuntimeBtn.IsEnabled = false;
             RuntimeSetupBanner.IsOpen = true;
@@ -219,7 +228,10 @@ public sealed partial class MainWindow : Window
         else
         {
             SetupProgress.Visibility = Visibility.Collapsed;
+            SetupProgress.IsIndeterminate = false;
             BannerSetupProgress.Visibility = Visibility.Collapsed;
+            BannerSetupProgress.IsIndeterminate = false;
+            BannerSetupDetail.Visibility = Visibility.Collapsed;
             StartSetupBtn.IsEnabled = true;
             BannerInstallRuntimeBtn.IsEnabled = true;
 
@@ -228,6 +240,16 @@ public sealed partial class MainWindow : Window
                 SetupNote.Text = "macOS runtime is installed and ready.";
                 StartSetupBtn.Visibility = Visibility.Collapsed;
                 RuntimeSetupBanner.IsOpen = false;
+            }
+            else if (provState == "failed" || !string.IsNullOrWhiteSpace(provErr))
+            {
+                string msg = string.IsNullOrWhiteSpace(provErr) ? "macOS runtime installation failed." : provErr;
+                SetupNote.Text = msg;
+                StartSetupBtn.Visibility = Visibility.Visible;
+                RuntimeSetupBanner.Title = "macOS Runtime Setup Failed";
+                RuntimeSetupBanner.Message = msg;
+                RuntimeSetupBanner.Severity = InfoBarSeverity.Error;
+                RuntimeSetupBanner.IsOpen = true;
             }
             else
             {
@@ -239,6 +261,24 @@ public sealed partial class MainWindow : Window
                 RuntimeSetupBanner.IsOpen = true;
             }
         }
+
+        using var appInst = await _api.GetJsonAsync("/api/apps/install/status");
+        bool appBusy = appInst is not null && appInst.RootElement.TryGetProperty("running", out var arEl) && arEl.GetBoolean();
+        if (appBusy && appInst is not null)
+        {
+            int apct = appInst.RootElement.TryGetProperty("percent", out var apEl) ? apEl.GetInt32() : 0;
+            string astage = appInst.RootElement.TryGetProperty("stage", out var asEl) ? (asEl.GetString() ?? "Installing Mac app...") : "Installing Mac app...";
+            AppInstallPanel.Visibility = Visibility.Visible;
+            AppInstallStatusText.Text = $"{astage} ({apct}%)";
+            AppInstallProgress.IsIndeterminate = apct <= 0;
+            AppInstallProgress.Value = apct;
+        }
+        else
+        {
+            AppInstallPanel.Visibility = Visibility.Collapsed;
+        }
+
+        _timer.Interval = (setupBusy || appBusy) ? TimeSpan.FromMilliseconds(500) : TimeSpan.FromSeconds(2);
     }
 
     private async Task LoadResourcesAndDisplayAsync()
@@ -573,9 +613,24 @@ public sealed partial class MainWindow : Window
     private async void StartSetup_Click(object sender, RoutedEventArgs e)
     {
         if (!await EnsureDaemonAsync()) return;
+        BannerInstallRuntimeBtn.IsEnabled = false;
+        StartSetupBtn.IsEnabled = false;
+        BannerSetupProgress.IsIndeterminate = true;
+        BannerSetupProgress.Visibility = Visibility.Visible;
+        RuntimeSetupBanner.Title = "Starting macOS Runtime Setup...";
+        RuntimeSetupBanner.Severity = InfoBarSeverity.Informational;
         var (ok, body) = await _api.PostJsonAsync("/api/setup/begin", new { license_accepted = true });
-        ShowStatus(ok ? "macOS runtime installation started." : ExtractError(body, "Could not start macOS setup."),
-                   ok ? InfoBarSeverity.Informational : InfoBarSeverity.Error);
+        if (!ok)
+        {
+            BannerSetupProgress.Visibility = Visibility.Collapsed;
+            BannerInstallRuntimeBtn.IsEnabled = true;
+            StartSetupBtn.IsEnabled = true;
+            ShowStatus(ExtractError(body, "Could not start macOS setup."), InfoBarSeverity.Error);
+        }
+        else
+        {
+            _timer.Interval = TimeSpan.FromMilliseconds(500);
+        }
         await RefreshLiveAsync();
     }
 

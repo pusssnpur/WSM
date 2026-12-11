@@ -64,7 +64,10 @@
                                     Click="StartSetup_Click" />
                         </InfoBar.ActionButton>
                         <InfoBar.Content>
-                            <ProgressBar x:Name="BannerSetupProgress" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed" Margin="0,0,0,8" />
+                            <StackPanel Spacing="6" Margin="0,0,16,12">
+                                <TextBlock x:Name="BannerSetupDetail" Text="" Opacity="0.8" TextWrapping="Wrap" Visibility="Collapsed" />
+                                <ProgressBar x:Name="BannerSetupProgress" Minimum="0" Maximum="100" Value="0" Height="6" HorizontalAlignment="Stretch" Visibility="Collapsed" />
+                            </StackPanel>
                         </InfoBar.Content>
                     </InfoBar>
                     <InfoBar x:Name="StatusBanner" IsOpen="False" IsClosable="True" />
@@ -157,6 +160,10 @@
                                 <StackPanel Orientation="Horizontal" Spacing="8">
                                     <Button x:Name="SyncShortcutsBtn" Content="Sync Start Menu shortcuts" Click="SyncShortcuts_Click" />
                                     <Button x:Name="InstallAppFileBtn" Content="Install Mac app (.dmg/.pkg/.app)..." Click="InstallAppFile_Click" />
+                                </StackPanel>
+                                <StackPanel x:Name="AppInstallPanel" Spacing="4" Visibility="Collapsed">
+                                    <TextBlock x:Name="AppInstallStatusText" Text="" Opacity="0.78" />
+                                    <ProgressBar x:Name="AppInstallProgress" Minimum="0" Maximum="100" Value="0" Height="6" HorizontalAlignment="Stretch" />
                                 </StackPanel>
                             </StackPanel>
                         </Border>
