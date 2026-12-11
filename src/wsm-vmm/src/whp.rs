@@ -113,18 +113,20 @@ pub mod native {
     use super::*;
     use std::ffi::c_void;
     use windows::Win32::System::Hypervisor::{
-        WHvCreatePartition, WHvCreateVirtualProcessor, WHvDeletePartition,
-        WHvDeleteVirtualProcessor, WHvGetVirtualProcessorRegisters, WHvMapGpaRange,
-        WHvPartitionPropertyCodeExtendedVmExits, WHvPartitionPropertyCodeProcessorCount,
-        WHvRequestInterrupt, WHvRunVirtualProcessor, WHvSetPartitionProperty,
-        WHvSetVirtualProcessorRegisters, WHvSetupPartition, WHvUnmapGpaRange,
-        WHV_INTERRUPT_CONTROL, WHV_MAP_GPA_RANGE_FLAGS, WHV_PARTITION_HANDLE,
-        WHV_PARTITION_PROPERTY, WHV_REGISTER_NAME, WHV_REGISTER_VALUE, WHV_RUN_VP_EXIT_CONTEXT,
-        WHV_RUN_VP_EXIT_REASON, WHvMapGpaRangeFlagExecute, WHvMapGpaRangeFlagRead,
-        WHvMapGpaRangeFlagWrite, WHvRunVpExitReasonCanceled, WHvRunVpExitReasonMemoryAccess,
-        WHvRunVpExitReasonX64Cpuid, WHvRunVpExitReasonX64Halt, WHvRunVpExitReasonX64IoPortAccess,
-        WHvRunVpExitReasonX64MsrAccess, WHvX64InterruptDestinationModePhysical,
-        WHvX64InterruptTriggerModeEdge, WHvX64InterruptTypeFixed, WHvX64RegisterRax,
+        WHvCapabilityCodeExtendedVmExits, WHvCapabilityCodeHypervisorPresent, WHvCreatePartition,
+        WHvCreateVirtualProcessor, WHvDeletePartition, WHvDeleteVirtualProcessor,
+        WHvGetCapability, WHvGetVirtualProcessorRegisters, WHvMapGpaRange,
+        WHvPartitionPropertyCodeExtendedVmExits, WHvPartitionPropertyCodeLocalApicEmulationMode,
+        WHvPartitionPropertyCodeProcessorCount, WHvRequestInterrupt, WHvRunVirtualProcessor,
+        WHvSetPartitionProperty, WHvSetVirtualProcessorRegisters, WHvSetupPartition,
+        WHvUnmapGpaRange, WHV_CAPABILITY, WHV_INTERRUPT_CONTROL, WHV_MAP_GPA_RANGE_FLAGS,
+        WHV_PARTITION_HANDLE, WHV_PARTITION_PROPERTY, WHV_REGISTER_NAME, WHV_REGISTER_VALUE,
+        WHV_RUN_VP_EXIT_CONTEXT, WHV_RUN_VP_EXIT_REASON, WHvMapGpaRangeFlagExecute,
+        WHvMapGpaRangeFlagRead, WHvMapGpaRangeFlagWrite, WHvRunVpExitReasonCanceled,
+        WHvRunVpExitReasonMemoryAccess, WHvRunVpExitReasonX64Cpuid, WHvRunVpExitReasonX64Halt,
+        WHvRunVpExitReasonX64IoPortAccess, WHvRunVpExitReasonX64MsrAccess,
+        WHvX64InterruptDestinationModePhysical, WHvX64InterruptTriggerModeEdge,
+        WHvX64InterruptTypeFixed, WHvX64LocalApicEmulationModeXApic, WHvX64RegisterRax,
         WHvX64RegisterRbx, WHvX64RegisterRcx, WHvX64RegisterRdx, WHvX64RegisterRflags,
         WHvX64RegisterRip, WHvX64RegisterRsp,
     };
@@ -139,6 +141,22 @@ pub mod native {
 
     impl WhpBackend {
         pub fn new() -> Result<Self, VmmError> {
+            let mut cap = WHV_CAPABILITY::default();
+            let mut written = 0u32;
+            unsafe {
+                WHvGetCapability(
+                    WHvCapabilityCodeHypervisorPresent,
+                    &mut cap as *mut _ as *mut c_void,
+                    std::mem::size_of::<WHV_CAPABILITY>() as u32,
+                    Some(&mut written),
+                )
+            }
+            .map_err(|e| VmmError(format!("WHvGetCapability(HypervisorPresent) failed: {e}")))?;
+            if unsafe { !cap.HypervisorPresent.as_bool() } {
+                return Err(VmmError(
+                    "Hyper-V / Windows Hypervisor Platform is not active on this host".into(),
+                ));
+            }
             let handle = unsafe { WHvCreatePartition() }
                 .map_err(|e| VmmError(format!("WHvCreatePartition failed: {e}")))?;
             Ok(Self {
@@ -148,18 +166,51 @@ pub mod native {
         }
 
         fn enable_extended_exits(&mut self) -> Result<(), VmmError> {
-            let mut prop = WHV_PARTITION_PROPERTY::default();
-            // Request CPUID & MSR exits so WSM can present macOS-compatible Intel Skylake + TSC leaves.
-            prop.ExtendedVmExits.AsUINT64 = (1u64 << 0) | (1u64 << 1);
-            unsafe {
-                WHvSetPartitionProperty(
-                    self.handle,
-                    WHvPartitionPropertyCodeExtendedVmExits,
-                    &prop as *const _ as *const c_void,
-                    std::mem::size_of::<WHV_PARTITION_PROPERTY>() as u32,
+            // Query supported extended VM exits so Hyper-V / nested Hyper-V hosts only receive valid bits.
+            let mut cap = WHV_CAPABILITY::default();
+            let mut written = 0u32;
+            let supported = if unsafe {
+                WHvGetCapability(
+                    WHvCapabilityCodeExtendedVmExits,
+                    &mut cap as *mut _ as *mut c_void,
+                    std::mem::size_of::<WHV_CAPABILITY>() as u32,
+                    Some(&mut written),
                 )
             }
-            .map_err(|e| VmmError(format!("WHvSetPartitionProperty(ExtendedVmExits) failed: {e}")))
+            .is_ok()
+            {
+                unsafe { cap.ExtendedVmExits.AsUINT64 }
+            } else {
+                0
+            };
+
+            let desired = ((1u64 << 0) | (1u64 << 1)) & supported;
+            if desired != 0 {
+                let mut prop = WHV_PARTITION_PROPERTY::default();
+                prop.ExtendedVmExits.AsUINT64 = desired;
+                unsafe {
+                    WHvSetPartitionProperty(
+                        self.handle,
+                        WHvPartitionPropertyCodeExtendedVmExits,
+                        &prop as *const _ as *const c_void,
+                        std::mem::size_of::<WHV_PARTITION_PROPERTY>() as u32,
+                    )
+                }
+                .map_err(|e| VmmError(format!("WHvSetPartitionProperty(ExtendedVmExits) failed: {e}")))?;
+            }
+
+            // Enable Hyper-V xAPIC emulation when supported so WHvRequestInterrupt can deliver MSIs.
+            let mut apic_prop = WHV_PARTITION_PROPERTY::default();
+            apic_prop.LocalApicEmulationMode = WHvX64LocalApicEmulationModeXApic;
+            let _ = unsafe {
+                WHvSetPartitionProperty(
+                    self.handle,
+                    WHvPartitionPropertyCodeLocalApicEmulationMode,
+                    &apic_prop as *const _ as *const c_void,
+                    std::mem::size_of::<WHV_PARTITION_PROPERTY>() as u32,
+                )
+            };
+            Ok(())
         }
     }
 

@@ -30,6 +30,11 @@ inline std::string windows_vm_product() {
 inline std::string nested_vm_note() {
     const std::string vm = windows_vm_product();
     if (vm.empty()) return "";
+    if (vm == "Hyper-V") {
+        return " Windows is running inside a Hyper-V VM. Ensure nested virtualization "
+               "(Set-VMProcessor -ExposeVirtualizationExtensions $true) and a Vulkan-capable GPU "
+               "(DDA or GPU-PV with Vulkan Compatibility Pack) are enabled on the Hyper-V host.";
+    }
     return " Windows itself is running in a virtual machine (" + vm + "). WSM needs to run on a real PC: inside "
            "a virtual machine its macOS gets no graphics acceleration and unreliable timers, and setup cannot finish.";
 }
