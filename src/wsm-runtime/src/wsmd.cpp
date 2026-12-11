@@ -23,6 +23,7 @@
 #include "wsm/usb_bridge.hpp"
 #include "wsm/runtime_storage.hpp"
 #include "wsm/runtime_idle.hpp"
+#include "wsm/runtime_password.hpp"
 #include "wsm/updater.hpp"
 #include "wsm/version.hpp"
 #include "wsm/vm_guest_detect.hpp"
@@ -1021,7 +1022,7 @@ int main() {
                 ~ScanActivity() { busy.store(false); }
             } scan_activity(app_scan_busy);
             std::string out;
-            if (streamer.quick("(setopt null_glob; for a in /Applications/*.app /Applications/*/*.app; do [ -L \"$a\" ] && continue; "
+            if (streamer.quick("(setopt null_glob; for a in /Applications/*.app /Applications/*/*.app \"$HOME\"/Applications/*.app; do [ -L \"$a\" ] && continue; "
                                "i=$(defaults read \"$a/Contents/Info\" CFBundleIdentifier 2>/dev/null) && echo \"APP|$i|$a\"; "
                                "done) 2>/dev/null; true", &out, 30000, false) != 0)
                 continue;
@@ -1046,8 +1047,7 @@ int main() {
                     hidden.swap(keep);
                 }
             }
-            // Seed built-in apps, including the manager's System Apps folder. Respect removals;
-            // the regular installer imports their real icons and creates the normal shortcuts.
+            // Seed built-in apps and newly installed guest apps so every installed Mac app lands in the Windows Start Menu.
             out = "APP|com.apple.Safari|/Applications/Safari.app\n"
                   "APP|com.apple.AppStore|/System/Applications/App Store.app\n" + out;
             out += "APP|com.apple.finder|/System/Library/CoreServices/Finder.app\n"
@@ -1066,7 +1066,10 @@ int main() {
                 bool have;
                 { std::lock_guard<std::mutex> lk(apps_mu); have = apps.find(id, known); }
                 if (have) continue;
-                if (installer.start_builtin(path, false)) break;   // one at a time; the rest next round
+                if (installer.start_builtin(path, false)) {
+                    // Wait for this app's icon & Start Menu shortcut to finish so all newly installed apps appear together.
+                    for (int w = 0; w < 60 && installer.busy(); ++w) Sleep(500);
+                }
             }
         }
     }).detach();
@@ -2102,6 +2105,38 @@ int main() {
                                      : std::string("{\"ok\":false,\"error\":\"WSM is busy adding another app. Try again when it finishes.\"}"));
         } else if (method == "GET" && path == "/api/apps/install/status") {
             resp = http_response(200, "OK", installer.status_json());
+        } else if (method == "POST" && path == "/api/apps/relink") {
+            std::vector<wsm::runtime::AppBundleInfo> all_apps;
+            {
+                std::lock_guard<std::mutex> lk(apps_mu);
+                all_apps = apps.all();
+            }
+            size_t count = 0;
+            for (const auto& a : all_apps) {
+                wsm::runtime::remove_app_shortcuts(a.name, a.id);
+                const std::string ico = wsm_root + "\\runtime\\apps\\icons\\" + a.id + ".ico";
+                std::string lnk;
+                if (wsm::runtime::create_app_start_menu_shortcut(a.name, a.id, std::filesystem::exists(ico) ? ico : std::string(), lnk)) {
+                    ++count;
+                }
+            }
+            resp = http_response(200, "OK", "{\"ok\":true,\"count\":" + std::to_string(count) + "}");
+        } else if (method == "GET" && path == "/api/settings/password") {
+            std::string pw, err;
+            if (wsm::runtime::read_runtime_password(wsm_root, pw, err)) {
+                resp = http_response(200, "OK", "{\"ok\":true,\"password\":\"" + json_escape_str(pw) + "\"}");
+            } else {
+                resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"" + json_escape_str(err) + "\"}");
+            }
+        } else if (method == "POST" && path == "/api/settings/password") {
+            std::string next_pw = extract_http_body(req);
+            std::string start_err, pw_err;
+            runtime.ensure_running(start_err);
+            if (wsm::runtime::change_runtime_password(wsm_root, next_pw, pw_err)) {
+                resp = http_response(200, "OK", "{\"ok\":true}");
+            } else {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(pw_err) + "\"}");
+            }
         } else if (method == "GET" && path == "/api/stream/status") {
             resp = http_response(200, "OK", std::string("{\"watching\":") + (streamer.watching() ? "true" : "false") +
                                  ",\"launching\":" + (streamer.launching() ? "true" : "false") +

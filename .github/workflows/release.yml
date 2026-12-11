@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (without leading v, e.g. 0.2.8)'
+        description: 'Release version (without leading v, e.g. 0.2.9)'
         required: true
-        default: '0.2.8'
+        default: '0.2.9'
       prerelease:
         description: 'Mark GitHub release as prerelease'
         type: boolean
@@ -41,7 +41,7 @@ jobs:
             $ver = $tag.Substring(1)
           } else {
             $ver = "${{ github.event.inputs.version }}"
-            if (-not $ver) { $ver = "0.2.8" }
+            if (-not $ver) { $ver = "0.2.9" }
             $ver = $ver.TrimStart('v')
             $tag = "v$ver"
           }
@@ -53,20 +53,19 @@ jobs:
       - name: Install latest stable Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Obtain pinned WebView2 SDK
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = '1.0.4370.26'
-          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
-          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/webview2.zip"
-          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/webview2.zip" -DestinationPath third_party/webview2
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
 
       - name: Configure WSM C++20 native build
         run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64
 
       - name: Build WSM native targets
         run: cmake --build build/release --config Release --parallel
+
+      - name: Publish WinUI 3 WSM Settings app
+        run: dotnet publish src/wsm-settings/WsmSettings.csproj -c Release -r win-x64 -p:Platform=x64 -o src/wsm-settings/bin/publish
 
       - name: Run headless C++ tests and Pro Audio benchmark
         shell: pwsh

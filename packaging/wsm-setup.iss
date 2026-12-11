@@ -1,6 +1,6 @@
-; Build with ISCC /DStageDir="..." /DMyAppVersion="0.2.8" WSM-Setup.iss
+; Build with ISCC /DStageDir="..." /DMyAppVersion="0.2.9" WSM-Setup.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.8"
+  #define MyAppVersion "0.2.9"
 #endif
 #ifndef AppIdValue
   #define AppIdValue "{{FC777B63-3C0A-4B29-9E05-817D50AA8BA9}"
@@ -43,10 +43,10 @@ Source: "{#StageDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs c
 [Tasks]
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional shortcuts:"; Flags: unchecked
 [Icons]
-Name: "{autoprograms}\WSM"; Filename: "{app}\bin\WsmManager.exe"; WorkingDir: "{app}\bin"
-Name: "{autodesktop}\WSM"; Filename: "{app}\bin\WsmManager.exe"; WorkingDir: "{app}\bin"; Tasks: desktopicon
+Name: "{autoprograms}\WSM Settings"; Filename: "{app}\bin\WsmManager.exe"; WorkingDir: "{app}\bin"
+Name: "{autodesktop}\WSM Settings"; Filename: "{app}\bin\WsmManager.exe"; WorkingDir: "{app}\bin"; Tasks: desktopicon
 [Run]
-Filename: "{app}\bin\WsmManager.exe"; Description: "Launch WSM"; Flags: nowait postinstall skipifsilent unchecked
+Filename: "{app}\bin\WsmManager.exe"; Description: "Launch WSM Settings"; Flags: nowait postinstall skipifsilent unchecked
 #endif
 
 [Code]

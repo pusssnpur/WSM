@@ -24,18 +24,16 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Obtain pinned WebView2 SDK
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $version = '1.0.4370.26'
-          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
-          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/webview2.zip"
-          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/webview2.zip" -DestinationPath third_party/webview2
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
       - name: Configure
         run: cmake -S . -B build/ci -G "Visual Studio 17 2022" -A x64
       - name: Build native targets
         run: cmake --build build/ci --config Release --parallel
+      - name: Build WinUI 3 WSM Settings app
+        run: dotnet publish src/wsm-settings/WsmSettings.csproj -c Release -r win-x64 -p:Platform=x64 -o build/ci/winui-settings
       - name: Run headless tests
         run: ctest --test-dir build/ci -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsm_macos27_tests|wsm_graphics_fallback_tests|wsm_audio_tests)$"
       - name: Check required project notices

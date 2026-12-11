@@ -13,7 +13,7 @@
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
 #   licenses\
-param([string]$Version = "0.2.8", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "")
+param([string]$Version = "0.2.9", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "", [string]$WinUiDir = "")
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
@@ -22,6 +22,7 @@ $stage = Join-Path $root "dist\WSM-$Version-win64"
 $zip   = Join-Path $root "dist\WSM-$Version-win64.zip"
 $strip = Join-Path $root "toolchains\msys64\clang64\bin\llvm-strip.exe"
 if (-not $BinDir) { $BinDir = Join-Path $root 'build\native\bin' }
+if (-not $WinUiDir) { $WinUiDir = Join-Path $root 'src\wsm-settings\bin\publish' }
 
 function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeDirs = @()) {
     New-Item -ItemType Directory -Force -Path $to | Out-Null
@@ -33,17 +34,24 @@ function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeD
     $global:LASTEXITCODE = 0
 }
 
-# Fresh stage every time: an old stage once picked up a WebView2 browser cache.
+# Fresh stage every time.
 $distRoot = [IO.Path]::GetFullPath((Join-Path $root 'dist')) + [IO.Path]::DirectorySeparatorChar
 if (-not [IO.Path]::GetFullPath($stage).StartsWith($distRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Stage must remain inside dist' }
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
-New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\ui", "$stage\licenses" | Out-Null
+New-Item -ItemType Directory -Force -Path "$stage\bin", "$stage\licenses" | Out-Null
 
-# 1. WSM itself.
-foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe') {
+# 1. WSM native binaries + WinUI 3 WSM Settings app (WsmManager.exe).
+foreach ($exe in 'wsm.exe', 'wsmd.exe', 'wsmlaunch.exe') {
     $p = Join-Path $BinDir $exe
     if (-not (Test-Path $p)) { throw "missing $exe - build first (cmake --build build\native)" }
     Copy-Item $p "$stage\bin\" -Force
+}
+if (Test-Path (Join-Path $WinUiDir 'WsmManager.exe')) {
+    Copy-Dir $WinUiDir "$stage\bin"
+} elseif (Test-Path (Join-Path $BinDir 'WsmManager.exe')) {
+    Copy-Item (Join-Path $BinDir 'WsmManager.exe') "$stage\bin\" -Force
+} else {
+    throw "missing WinUI 3 WsmManager.exe - publish src\wsm-settings first"
 }
 foreach ($optExe in @(
     (Join-Path $BinDir 'wsm-vmm.exe'),
@@ -54,7 +62,6 @@ foreach ($optExe in @(
         break
     }
 }
-Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
 foreach ($d in 'agent', 'provision', 'macos27') {
     Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
 }

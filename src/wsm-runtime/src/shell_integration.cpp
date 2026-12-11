@@ -215,14 +215,19 @@ bool create_app_shortcuts_in(const std::string& app_name, const std::string& bun
                              const std::filesystem::path& desktop, std::string& out_lnk_path) {
     bool ok = false;
     on_sta([&] {
-        if (programs.empty() || desktop.empty()) return;
+        if (programs.empty()) return;
         for (unsigned int variant = 0; variant < 100; ++variant) {
             const auto file = shortcut_name(app_name, variant);
-            const auto start = programs / file, desk = desktop / file;
-            if (!link_available(start, bundle_id) || !link_available(desk, bundle_id)) continue;
+            const auto start = programs / file;
+            if (!link_available(start, bundle_id)) continue;
             const bool start_ok = write_link(start, app_name, bundle_id, ico_path);
-            const bool desk_ok = write_link(desk, app_name, bundle_id, ico_path);
-            ok = start_ok && desk_ok;
+            if (!desktop.empty()) {
+                const auto desk = desktop / file;
+                if (link_available(desk, bundle_id)) {
+                    write_link(desk, app_name, bundle_id, ico_path);
+                }
+            }
+            ok = start_ok;
             if (start_ok) out_lnk_path = wide_to_utf8(start.wstring());
             break;
         }
