@@ -13,7 +13,7 @@
 #   runtime\reims-ctl\qemu\current\   QEMU with reims-vgpu, x86-64 only, debug info stripped
 #   runtime\reims-ctl\prebuilt\       the GPU option ROM and macOS GPU kexts
 #   licenses\
-param([string]$Version = "0.2.0", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "")
+param([string]$Version = "0.2.8", [switch]$NoZip, [string]$BinDir = "", [string]$QemuDir = "")
 
 $ErrorActionPreference = 'Stop'
 $root  = Split-Path -Parent $PSScriptRoot
@@ -44,9 +44,22 @@ foreach ($exe in 'wsm.exe', 'wsmd.exe', 'WsmManager.exe', 'wsmlaunch.exe') {
     if (-not (Test-Path $p)) { throw "missing $exe - build first (cmake --build build\native)" }
     Copy-Item $p "$stage\bin\" -Force
 }
+foreach ($optExe in @(
+    (Join-Path $BinDir 'wsm-vmm.exe'),
+    (Join-Path $root 'src\wsm-vmm\target\release\wsm-vmm.exe')
+)) {
+    if (Test-Path $optExe) {
+        Copy-Item $optExe "$stage\bin\wsm-vmm.exe" -Force
+        break
+    }
+}
 Copy-Dir (Join-Path $root 'src\wsm-manager') "$stage\ui"
 foreach ($d in 'agent', 'provision', 'macos27') {
     Copy-Dir (Join-Path $root "src\wsm-guest\$d") "$stage\src\wsm-guest\$d"
+}
+$guestAudio = Join-Path $root 'src\wsm-guest-audio'
+if (Test-Path $guestAudio) {
+    Copy-Dir $guestAudio "$stage\src\wsm-guest-audio"
 }
 
 # 2. The runtime owner.

@@ -1,4 +1,5 @@
 #pragma once
+#include "wsm/audio_config.hpp"
 #include "wsm/paths.hpp"
 #include <cstdint>
 #include <string>
@@ -36,6 +37,13 @@ struct VmConfig {
     bool headless = true; // REIMS_VGPU_WINDOW=0 for rootless mode
     bool enable_reims_vgpu = true;
     bool enable_whpx = true;
+
+    AudioMode audio_mode = AudioMode::ProAudio;
+    std::string audio_backend = "dsound";
+    std::string audio_shm_path = wsm::core::resolve_wsm_root() + "\\runtime\\reims-ctl\\vms\\wsm-default\\wsm-pro-audio.shm";
+    uint32_t audio_sample_rate = 48000;
+    uint32_t audio_timer_period_us = 20000;
+    bool audio_low_overhead = true;
 
     uint16_t qmp_port = 4444;
     uint16_t agent_port = 4445;     // Host <-> Guest WSM agent bridge

@@ -479,7 +479,7 @@ function setSettings(open) {
   $("settings").setAttribute("aria-hidden", String(!open));
   $("scrim").hidden = !open;
   requestAnimationFrame(() => $("scrim").classList.toggle("show", open));
-  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); }
+  if (open) { $("close-settings").focus(); refreshAutoStart(); refreshUsbDevices(); refreshResources().then(refreshDisplay); refreshGraphics(); refreshAudio(); refreshUpdate(); refreshIdleShutdown(); refreshStartMenuFolder(); refreshUiScale(); }
   else {
     $("runtime-password").value = ""; $("runtime-password").type = "password";
     $("show-runtime-password").textContent = "Show";
@@ -647,6 +647,94 @@ $("graphics-toggle").onclick = async () => {
   else toast(want === "vmware-svga" ? "Compatible graphics are on." : "GPU acceleration is on.");
   await refreshGraphics();
   refreshRuntime();
+};
+
+// ---------- Audio: low-overhead playback, microphone, and live volume/mute ----------
+let audioLoaded = null;
+async function refreshAudio() {
+  let a;
+  try { a = await api("/api/settings/audio"); } catch { return; }
+  if (!a || !a.installed) { $("audio-row").hidden = true; return; }
+  audioLoaded = a;
+  $("audio-mode").value = a.mode || "standard";
+  $("audio-apply").disabled = true;
+
+  let note;
+  if (a.mode === "pro-audio") {
+    const dev = a.host_output_device || "Windows audio";
+    const rate = a.pro_audio?.sample_rate ? `${(a.pro_audio.sample_rate / 1000).toFixed(a.pro_audio.sample_rate % 1000 ? 1 : 0)} kHz` : "48 kHz";
+    const per = a.pro_audio?.actual_period_frames ? `${a.pro_audio.actual_period_frames}-frame` : "128-frame";
+    note = `Pro Audio shared memory through ${dev} (${rate}, ${per} buffer${a.pro_audio?.avrt_boosted ? ", real-time priority" : ""}). Select "WSM Pro Audio" in macOS Sound or Logic Pro.`;
+  } else if (a.mode === "off") {
+    note = "Audio is turned off for minimum overhead. Some web video players need Silent or Speakers to play.";
+  } else if (a.mode === "muted") {
+    note = "Silent mode: web video keeps playing while Windows audio stays idle.";
+  } else if (!a.host_output) {
+    note = "No Windows speakers or headphones found. Connect an audio device and restart macOS for sound.";
+  } else {
+    const rate = a.host_sample_rate ? ` (${(a.host_sample_rate / 1000).toFixed(a.host_sample_rate % 1000 ? 1 : 0)} kHz)` : "";
+    const dev = a.host_output_device ? `${a.host_output_device}${rate}` : "Windows speakers";
+    if (a.mode === "output-only") {
+      note = `Playing through ${dev}. Microphone is off to reduce overhead.`;
+    } else {
+      note = `Playing through ${dev}.` + (a.host_input ? " Microphone ready." : " No Windows microphone found.");
+    }
+  }
+  $("audio-note").textContent = note;
+
+  const canLive = !!(a.guest_connected && a.mode !== "off" && a.mode !== "muted");
+  $("audio-live-line").hidden = !canLive;
+  if (canLive) {
+    const vol = (typeof a.guest_volume === "number" && a.guest_volume >= 0) ? a.guest_volume : 100;
+    $("audio-volume").value = String(vol);
+    $("audio-volume-pct").textContent = `${vol}%`;
+    const muteBtn = $("audio-mute-toggle");
+    muteBtn.setAttribute("aria-pressed", String(!!a.guest_muted));
+    muteBtn.textContent = a.guest_muted ? "Unmute" : "Mute";
+  }
+  $("audio-row").hidden = false;
+}
+$("audio-mode").onchange = () => {
+  if (audioLoaded) $("audio-apply").disabled = $("audio-mode").value === audioLoaded.mode;
+};
+$("audio-apply").onclick = async () => {
+  const b = $("audio-apply"); b.disabled = true;
+  let r;
+  try { r = await api("/api/settings/audio", { method: "POST", body: $("audio-mode").value }); }
+  catch { r = { ok: false }; }
+  if (!r.ok) { toast(r.error || "Couldn't change the audio setting.", "bad"); await refreshAudio(); return; }
+  await refreshAudio();
+  if (r.restart_needed && confirm("Restart macOS now to use the new audio setting? Open Mac apps will close.")) {
+    const s = await api("/api/vm/stop", { method: "POST" });
+    if (s.ok) await api("/api/vm/start", { method: "POST" });
+    refreshRuntime();
+    toast("macOS is restarting with the new audio setting.");
+  } else if (r.restart_needed) {
+    toast("Saved. The new audio setting applies the next time macOS starts.");
+  } else toast("Saved.");
+};
+$("audio-mute-toggle").onclick = async () => {
+  const b = $("audio-mute-toggle");
+  const wantMute = b.getAttribute("aria-pressed") !== "true";
+  b.disabled = true;
+  try {
+    const r = await api("/api/audio/mute", { method: "POST", body: wantMute ? "on" : "off" });
+    if (!r.ok) toast(r.error || "Couldn't change mute.", "bad");
+    else {
+      b.setAttribute("aria-pressed", String(wantMute));
+      b.textContent = wantMute ? "Unmute" : "Mute";
+    }
+  } catch { toast("Couldn't change mute.", "bad"); }
+  b.disabled = false;
+};
+let audioVolTimer = null;
+$("audio-volume").oninput = () => {
+  const v = $("audio-volume").value;
+  $("audio-volume-pct").textContent = `${v}%`;
+  clearTimeout(audioVolTimer);
+  audioVolTimer = setTimeout(async () => {
+    try { await api("/api/audio/volume", { method: "POST", body: String(v) }); } catch {}
+  }, 120);
 };
 
 // ---------- WSM updates ----------

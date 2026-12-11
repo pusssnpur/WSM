@@ -171,6 +171,28 @@
             </div>
             <button class="btn" id="graphics-toggle">Use compatible graphics</button>
           </div>
+          <div class="row resources-row" id="audio-row" hidden>
+            <div>
+              <div class="row-title">Audio</div>
+              <div class="row-sub" id="audio-note">—</div>
+              <div class="resources-line">
+                <label>Mode
+                  <select id="audio-mode" aria-label="Audio mode">
+                    <option value="pro-audio">Pro Audio (low-latency DAW / shared memory)</option>
+                    <option value="standard">Speakers &amp; microphone</option>
+                    <option value="output-only">Speakers only (lower overhead)</option>
+                    <option value="muted">Silent (keep video working)</option>
+                    <option value="off">Off (minimum overhead)</option>
+                  </select>
+                </label>
+              </div>
+              <div class="resources-line" id="audio-live-line" style="margin-top:8px" hidden>
+                <label>Volume <input id="audio-volume" type="range" min="0" max="100" step="5" value="100" aria-label="macOS volume" style="width:110px;vertical-align:middle" /> <span id="audio-volume-pct">100%</span></label>
+                <button class="btn" id="audio-mute-toggle" type="button" aria-pressed="false">Mute</button>
+              </div>
+            </div>
+            <button class="btn" id="audio-apply" disabled>Apply</button>
+          </div>
         </div>
       </section>
 

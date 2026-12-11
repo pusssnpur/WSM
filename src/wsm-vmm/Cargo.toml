@@ -1,0 +1,27 @@
+[package]
+name = "wsm-vmm"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Lightweight Windows Hypervisor Platform (WHP) VMM for WSM with virtio-blk/net/vsock, reims-vgpu, and zero-VM-exit WSM Pro Audio shared memory"
+
+[lib]
+name = "wsm_vmm"
+path = "src/lib.rs"
+
+[[bin]]
+name = "wsm-vmm"
+path = "src/main.rs"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Win32_Foundation",
+    "Win32_System_Hypervisor",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

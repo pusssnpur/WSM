@@ -37,7 +37,7 @@ jobs:
       - name: Build native targets
         run: cmake --build build/ci --config Release --parallel
       - name: Run headless tests
-        run: ctest --test-dir build/ci -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsm_macos27_tests|wsm_graphics_fallback_tests)$"
+        run: ctest --test-dir build/ci -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsm_macos27_tests|wsm_graphics_fallback_tests|wsm_audio_tests)$"
       - name: Check required project notices
         shell: pwsh
         run: |

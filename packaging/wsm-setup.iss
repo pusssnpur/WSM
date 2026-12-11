@@ -1,6 +1,6 @@
-; Build with ISCC /DStageDir="..." /DMyAppVersion="0.2.7" WSM-Setup.iss
+; Build with ISCC /DStageDir="..." /DMyAppVersion="0.2.8" WSM-Setup.iss
 #ifndef MyAppVersion
-  #define MyAppVersion "0.2.7"
+  #define MyAppVersion "0.2.8"
 #endif
 #ifndef AppIdValue
   #define AppIdValue "{{FC777B63-3C0A-4B29-9E05-817D50AA8BA9}"

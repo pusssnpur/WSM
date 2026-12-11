@@ -12,6 +12,7 @@
 //   - Paused (QMP "stop"): no app open; vCPUs stop, so no CPU is used. Resume is instant.
 //   - Off: after a longer idle period, the runtime shuts down cleanly and its memory is freed.
 //     The next app start boots macOS (cold start).
+#include "wsm/audio_config.hpp"
 #include <cstdint>
 #include <mutex>
 #include <string>
@@ -56,6 +57,13 @@ public:
     // display has no window, so the size also goes to reims-vgpu as REIMS_VGPU_HEADLESS_MODE.
     std::string display_resolution() const;
     bool set_display_resolution(const std::string& resolution, std::string& err);
+    // Audio (audio_config.hpp): ProAudio (zero-VM-exit 2 MiB shared-memory ring), Standard,
+    // OutputOnly, Muted (virtio-sound on `none`), or Off. Applied at the runtime's next start.
+    wsm::core::AudioMode audio_mode() const;
+    bool audio_enabled() const;
+    std::string audio_backend() const;
+    std::string pro_audio_shm_path() const { return vm_dir_ + "\\wsm-pro-audio.shm"; }
+    bool set_audio_mode(wsm::core::AudioMode mode, std::string& err);
     // Graphics (graphics_fallback.hpp): "reims-vgpu" (GPU acceleration) or "vmware-svga"
     // (compatible, no GPU). Switching stops a running runtime; it starts again on the next app.
     std::string graphics() const;

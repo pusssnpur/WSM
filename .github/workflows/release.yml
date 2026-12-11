@@ -1,0 +1,227 @@
+name: Build & Publish Windows Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version (without leading v, e.g. 0.2.8)'
+        required: true
+        default: '0.2.8'
+      prerelease:
+        description: 'Mark GitHub release as prerelease'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wsm-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-installer:
+    name: Build Windows Installer & Publish Release
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Resolve release version and tag
+        id: meta
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ("${{ github.event_name }}" -eq "push" -and "${{ github.ref_name }}".StartsWith("v")) {
+            $tag = "${{ github.ref_name }}"
+            $ver = $tag.Substring(1)
+          } else {
+            $ver = "${{ github.event.inputs.version }}"
+            if (-not $ver) { $ver = "0.2.8" }
+            $ver = $ver.TrimStart('v')
+            $tag = "v$ver"
+          }
+          if ($ver -notmatch '^[0-9A-Za-z][0-9A-Za-z._-]*$') { throw "Invalid version: $ver" }
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          Write-Host "Building WSM $ver (tag $tag)"
+
+      - name: Install latest stable Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Obtain pinned WebView2 SDK
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = '1.0.4370.26'
+          $url = "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg"
+          Invoke-WebRequest -Uri $url -OutFile "$env:RUNNER_TEMP/webview2.zip"
+          Expand-Archive -LiteralPath "$env:RUNNER_TEMP/webview2.zip" -DestinationPath third_party/webview2
+
+      - name: Configure WSM C++20 native build
+        run: cmake -S . -B build/release -G "Visual Studio 17 2022" -A x64
+
+      - name: Build WSM native targets
+        run: cmake --build build/release --config Release --parallel
+
+      - name: Run headless C++ tests and Pro Audio benchmark
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ctest --test-dir build/release -C Release --output-on-failure -R "^(wsm_app_sync_tests|wsm_child_process_tests|wsm_qmp_input_tests|wsm_qmp_inheritance_tests|wsm_runtime_storage_tests|wsm_macos27_tests|wsm_graphics_fallback_tests|wsm_audio_tests)$"
+          & "build/release/bin/Release/wsm_pro_audio_bench.exe"
+
+      - name: Build and test Rust WHP VMM (wsm-vmm)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:RUSTFLAGS = "-D warnings"
+          cargo test --manifest-path src/wsm-vmm/Cargo.toml
+          cargo build --manifest-path src/wsm-vmm/Cargo.toml --release
+          & "src/wsm-vmm/target/release/wsm-vmm.exe" --bench
+          Copy-Item "src/wsm-vmm/target/release/wsm-vmm.exe" "build/release/bin/Release/wsm-vmm.exe" -Force
+
+      - name: Fetch base runtime bundle (WHPX-patched QEMU, prebuilt kexts, reims-util)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $baseZip = Join-Path $env:RUNNER_TEMP "WSM-0.2.7-win64.zip"
+          $baseDir = Join-Path $env:RUNNER_TEMP "wsm-base"
+          $url = "https://github.com/mxhm11cr/WSM/releases/download/v0.2.7/WSM-0.2.7-win64.zip"
+          Write-Host "Downloading base runtime from $url ..."
+          Invoke-WebRequest -Uri $url -OutFile $baseZip
+          New-Item -ItemType Directory -Force -Path $baseDir | Out-Null
+          & "$env:SystemRoot\System32\tar.exe" -xf $baseZip -C $baseDir
+          if ($LASTEXITCODE -ne 0) { throw "Failed to extract base runtime zip" }
+          $extracted = Join-Path $baseDir "WSM-0.2.7-win64"
+
+          New-Item -ItemType Directory -Force -Path "cache\cargo\bin", "runtime\reims-ctl" | Out-Null
+          Copy-Item (Join-Path $extracted "cache\cargo\bin\*") "cache\cargo\bin\" -Force
+          & robocopy (Join-Path $extracted "runtime\reims-ctl\prebuilt") "runtime\reims-ctl\prebuilt" /E /NFL /NDL /NJH /NJS /NP | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy prebuilt failed ($LASTEXITCODE)" }
+          & robocopy (Join-Path $extracted "runtime\reims-ctl\qemu\current") "runtime\reims-ctl\qemu\current" /E /NFL /NDL /NJH /NJS /NP | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy qemu failed ($LASTEXITCODE)" }
+
+      - name: Build patched reims-ctl.exe (zero-HDA + Pro Audio SHM ivshmem support)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $reimsDir = Join-Path $env:RUNNER_TEMP "reims-vgpu"
+          git init $reimsDir
+          git -C $reimsDir remote add origin https://github.com/steelbrain/reims-vgpu.git
+          git -C $reimsDir fetch --depth 1 origin 3731afd9b13416a24f74ec27a90b3913aef2dcc0
+          git -C $reimsDir checkout FETCH_HEAD
+          git -C $reimsDir apply (Resolve-Path "packaging/patches/reims-ctl-low-overhead-audio.patch").Path
+          cargo build --manifest-path (Join-Path $reimsDir "crates/reims-ctl/Cargo.toml") --release
+          Copy-Item (Join-Path $reimsDir "crates/reims-ctl/target/release/reims-ctl.exe") "cache/cargo/bin/reims-ctl.exe" -Force
+          Write-Host "Patched reims-ctl.exe built and staged."
+
+      - name: Stage portable ZIP package
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ steps.meta.outputs.version }}"
+          & packaging/build-release.ps1 -Version $ver -BinDir "build\release\bin\Release"
+
+      - name: Compile Inno Setup Windows Installer (WSM-Setup.exe)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ steps.meta.outputs.version }}"
+          $iscc = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Installing Inno Setup 6 via Chocolatey..."
+            choco install innosetup --no-progress -y
+            $iscc = @(
+              "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+              "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+            ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe not found after installation" }
+          $stageDir = (Resolve-Path "dist\WSM-$ver-win64").Path
+          & $iscc "/DStageDir=$stageDir" "/DMyAppVersion=$ver" "packaging\wsm-setup.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC failed with exit code $LASTEXITCODE" }
+
+      - name: Generate SHA-256 checksums
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ steps.meta.outputs.version }}"
+          $setup = "dist\WSM-Setup-$ver.exe"
+          $zip   = "dist\WSM-$ver-win64.zip"
+          $setupHash = (Get-FileHash -Algorithm SHA256 $setup).Hash.ToLower()
+          $zipHash   = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          "$setupHash  WSM-Setup-$ver.exe" | Set-Content -Encoding ascii "dist\WSM-Setup-$ver.exe.sha256"
+          @(
+            "$setupHash  WSM-Setup-$ver.exe"
+            "$zipHash  WSM-$ver-win64.zip"
+          ) | Set-Content -Encoding ascii "dist\SHA256SUMS-$ver.txt"
+          Get-Content "dist\SHA256SUMS-$ver.txt"
+
+      - name: Upload installer build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: wsm-installer-${{ steps.meta.outputs.version }}
+          path: |
+            dist/WSM-Setup-${{ steps.meta.outputs.version }}.exe
+            dist/WSM-Setup-${{ steps.meta.outputs.version }}.exe.sha256
+            dist/WSM-${{ steps.meta.outputs.version }}-win64.zip
+            dist/SHA256SUMS-${{ steps.meta.outputs.version }}.txt
+          retention-days: 14
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ver = "${{ steps.meta.outputs.version }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
+          $notesLines = @(
+            "## WSM $ver - Zero-VM-Exit Pro Audio & Lean WHP VMM",
+            "",
+            "### Highlights",
+            "- **Zero-VM-Exit Shared-Memory Audio (``WSM Pro Audio``)**: Lock-free 2 MiB cache-line-aligned ring buffer (48 kHz / 96 kHz, 64-256 frame buffers) connecting the bundled macOS CoreAudio HAL ``AudioServerPlugIn`` (``src/wsm-guest-audio/``) directly to a Windows WASAPI ``IAudioClient3`` host engine boosted with ``AvSetMmThreadCharacteristicsW(""Pro Audio"")`` + ``AVRT_PRIORITY_CRITICAL``.",
+            "- **Emulated HDA Audio Removed**: Eliminated legacy ``ich9-intel-hda`` / ``hda-output`` device emulation and 44.1 kHz double resampling; ships patched ``reims-ctl.exe`` supporting ``REIMS_AUDIO_SHM_PATH`` (``ivshmem-plain`` with zero ``-audiodev`` overhead).",
+            "- **Low-Overhead Host Audio & Idle Standby**: Zero-overhead endpoint probing, silence gating, idle auto-suspend (0% ``audiodg.exe`` CPU when guest audio is idle), and live Audio mode/volume/mute controls in WSM Manager and ``wsm audio-verify``.",
+            "- **Lightweight Rust WHP VMM Prototype (``bin/wsm-vmm.exe``)**: Minimal 5-device ``WinHvPlatform`` VMM (``virtio-blk``, ``virtio-net``, ``virtio-vsock``, ``reims-graphics-pci``, ``wsm-pro-audio-shm``) with zero HDA/xHCI/AHCI emulation.",
+            "- **QEMU Dependency Map**: Complete documentation of QEMU boundaries, PCI slot allocations, OpenCore boot chain, and ``reims-vgpu`` memory contracts in ``docs/QEMU-DEPENDENCY-MAP.md``.",
+            "",
+            "### Assets",
+            "- ``WSM-Setup-$ver.exe`` - Windows x64 Inno Setup installer (recommended)",
+            "- ``WSM-$ver-win64.zip`` - Portable Windows x64 archive",
+            "- ``SHA256SUMS-$ver.txt`` / ``WSM-Setup-$ver.exe.sha256`` - SHA-256 verification checksums"
+          )
+          $notesFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          Set-Content -Path $notesFile -Value ($notesLines -join "`n") -Encoding utf8
+
+          $assets = @(
+            "dist\WSM-Setup-$ver.exe",
+            "dist\WSM-Setup-$ver.exe.sha256",
+            "dist\WSM-$ver-win64.zip",
+            "dist\SHA256SUMS-$ver.txt"
+          )
+
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag --json tagName *> $null
+          $exists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = 'Stop'
+
+          if ($exists) {
+            gh release edit $tag --title "WSM $ver" --notes-file $notesFile
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+            gh release upload $tag @assets --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+          } else {
+            $ghArgs = @('release', 'create', $tag) + $assets + @('--title', "WSM $ver", '--notes-file', $notesFile)
+            if ("${{ github.event.inputs.prerelease }}" -eq "true") { $ghArgs += '--prerelease' }
+            gh @ghArgs
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }

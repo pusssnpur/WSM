@@ -164,8 +164,11 @@ void GuestBridge::io_loop() {
                     const float* samples = reinterpret_cast<const float*>(payload.data() + sizeof(ah));
                     size_t avail_bytes = payload.size() - sizeof(ah);
                     size_t needed_bytes = static_cast<size_t>(ah.frame_count) * ah.channels * sizeof(float);
-                    if (needed_bytes > 0 && needed_bytes <= avail_bytes) {
-                        audio_.write_float_pcm(samples, ah.frame_count);
+                    if (ah.channels > 0 && needed_bytes > 0 && needed_bytes <= avail_bytes) {
+                        if (!audio_.is_initialized()) {
+                            audio_.initialize(ah.sample_rate ? ah.sample_rate : 48000, ah.channels);
+                        }
+                        audio_.write_float_pcm(samples, ah.frame_count, ah.channels);
                     }
                 }
             }

@@ -227,6 +227,86 @@ bool RuntimeHost::set_display_resolution(const std::string& resolution, std::str
     return true;
 }
 
+wsm::core::AudioMode RuntimeHost::audio_mode() const {
+    {
+        std::ifstream cfg_file(root_ + "\\runtime\\config\\audio.json", std::ios::binary);
+        if (cfg_file) {
+            const std::string json((std::istreambuf_iterator<char>(cfg_file)), std::istreambuf_iterator<char>());
+            if (json.find("\"mode\"") != std::string::npos) {
+                return wsm::core::parse_audio_config_json(json).mode;
+            }
+        }
+    }
+    std::ifstream toml(vm_dir_ + "\\vm.toml", std::ios::binary);
+    if (!toml) return wsm::core::AudioMode::Standard;
+    const std::string all((std::istreambuf_iterator<char>(toml)), std::istreambuf_iterator<char>());
+    return wsm::core::infer_audio_mode_from_toml(all);
+}
+
+bool RuntimeHost::audio_enabled() const {
+    std::ifstream toml(vm_dir_ + "\\vm.toml", std::ios::binary);
+    if (!toml) return true;
+    const std::string all((std::istreambuf_iterator<char>(toml)), std::istreambuf_iterator<char>());
+    return wsm::core::toml_audio_enabled(all);
+}
+
+std::string RuntimeHost::audio_backend() const {
+    std::ifstream toml(vm_dir_ + "\\vm.toml", std::ios::binary);
+    if (!toml) return "auto";
+    const std::string all((std::istreambuf_iterator<char>(toml)), std::istreambuf_iterator<char>());
+    const std::string b = wsm::core::toml_audio_backend(all);
+    return b.empty() ? std::string("auto") : b;
+}
+
+bool RuntimeHost::set_audio_mode(wsm::core::AudioMode mode, std::string& err) {
+    if (!fs::exists(vm_dir_ + "\\vm.toml")) { err = "The macOS runtime isn't installed."; return false; }
+    if (fs::exists(root_ + "\\runtime\\config\\setup-running")) { err = "macOS is still being set up."; return false; }
+    std::lock_guard<std::mutex> l(mu_);
+
+    std::string args;
+    switch (mode) {
+        case wsm::core::AudioMode::ProAudio: {
+            // Zero-VM-exit shared-memory audio: disable emulated QEMU audio devices (-audiodev/HDA/virtio-snd)
+            // and expose the 2 MiB lock-free ring via ivshmem-plain (or wsm-vmm GPA mapping).
+            std::string shm = pro_audio_shm_path();
+            for (char& c : shm) if (c == '\\') c = '/';
+            args = "set " + vm_ + " --audio false --env REIMS_AUDIO_SHM_PATH=" + shm +
+                   " --env REIMS_AUDIO_NO_HDA=1";
+            break;
+        }
+        case wsm::core::AudioMode::Standard:
+            args = "set " + vm_ + " --audio true --audio-backend auto"
+                   " --env REIMS_AUDIO_SHM_PATH= --env REIMS_AUDIO_INPUT=1 --env REIMS_AUDIO_LOW_OVERHEAD=1 --env REIMS_AUDIO_NO_HDA=1";
+            break;
+        case wsm::core::AudioMode::OutputOnly:
+            args = "set " + vm_ + " --audio true --audio-backend auto"
+                   " --env REIMS_AUDIO_SHM_PATH= --env REIMS_AUDIO_INPUT=0 --env REIMS_AUDIO_LOW_OVERHEAD=1 --env REIMS_AUDIO_NO_HDA=1";
+            break;
+        case wsm::core::AudioMode::Muted:
+            // Keep virtio-sound-pci attached on QEMU's `none` backend so Safari and streaming video
+            // players keep working while incurring zero host DirectSound/WASAPI overhead.
+            args = "set " + vm_ + " --audio true --audio-backend none"
+                   " --env REIMS_AUDIO_SHM_PATH= --env REIMS_AUDIO_INPUT=0 --env REIMS_AUDIO_LOW_OVERHEAD=1 --env REIMS_AUDIO_NO_HDA=1";
+            break;
+        case wsm::core::AudioMode::Off:
+            args = "set " + vm_ + " --audio false --env REIMS_AUDIO_SHM_PATH=";
+            break;
+    }
+
+    if (reims(args) != 0) {
+        err = "WSM couldn't save the audio setting.";
+        return false;
+    }
+
+    std::error_code ec;
+    fs::create_directories(root_ + "\\runtime\\config", ec);
+    wsm::core::AudioConfig cfg{};
+    cfg.mode = mode;
+    std::ofstream(root_ + "\\runtime\\config\\audio.json", std::ios::binary | std::ios::trunc)
+        << wsm::core::audio_config_to_json(cfg) << "\n";
+    return true;
+}
+
 void RuntimeHost::ensure_free_ssh_port() {
     // Only while the runtime is off: QEMU itself holds the port while it runs.
     if (pid()) return;
@@ -257,6 +337,14 @@ void RuntimeHost::apply_profile() {
     if (std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json") &&
         all.find("REIMS_VGPU_WINDOW = \"0\"") == std::string::npos)
         reims("set " + vm_ + " --env REIMS_VGPU_WINDOW=0");
+    // Low-overhead audio: ask patched reims-ctl to bypass QEMU's 44.1 kHz s16 mixing engine,
+    // use a 20 ms safety-net timer, and omit the unused ich9-intel-hda boot-chime controller
+    // (WSM already mutes the boot chime via nvram StartupMute=%01). Ignored cleanly by older reims-ctl.
+    if (std::filesystem::exists(root_ + "\\runtime\\config\\runtime-ready.json") &&
+        (all.find("REIMS_AUDIO_LOW_OVERHEAD = \"1\"") == std::string::npos ||
+         all.find("REIMS_AUDIO_NO_HDA = \"1\"") == std::string::npos)) {
+        reims("set " + vm_ + " --env REIMS_AUDIO_LOW_OVERHEAD=1 --env REIMS_AUDIO_NO_HDA=1");
+    }
     // WSM's QEMU options, checked against vm.toml itself (setup replaces the extra args, so a
     // marker file could claim options that are gone): frames pushed by QEMU's VNC server, zero
     // writes stored as nothing (so the image can shrink), and two QMP sockets of WSM's own,

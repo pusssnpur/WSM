@@ -7,7 +7,7 @@
 # Kept on purpose, because apps rely on them: accountsd, cloudd (CloudKit), contactsd, quicklook,
 # talagent (window restoration), usernoted, coreaudiod, networking, mobileassetd (fonts),
 # keychain/security, WindowServer/Dock/Finder (the session), wallpaper (WSM's flat backdrop).
-VERSION=10
+VERSION=11
 STAMP=/Library/WSM/trim-version
 U=$(id -u)
 # Keep the Dock out of captured application pixels, including runtimes already trimmed.
@@ -67,6 +67,7 @@ user_jobs=(
   # Siri, Apple Intelligence, suggestions, knowledge graph
   com.apple.assistantd com.apple.assistant_service com.apple.assistant_cdmd com.apple.siri.context.service
   com.apple.siriactionsd com.apple.siriinferenced com.apple.siriknowledged com.apple.sirittsd com.apple.SiriTTSTrainingAgent
+  com.apple.corespeechd com.apple.voicebankingd
   com.apple.intelligencecontextd com.apple.intelligenceflowd com.apple.intelligenceplatformd com.apple.intelligencetasksd
   com.apple.generativeexperiencesd com.apple.knowledge-agent com.apple.knowledgeconstructiond com.apple.suggestd
   com.apple.duetexpertd com.apple.parsecd com.apple.parsec-fbf com.apple.triald com.apple.mlhostd com.apple.translationd
@@ -99,7 +100,8 @@ user_jobs=(
   com.apple.weatherd com.apple.tipsd com.apple.helpd
 )
 system_jobs=(
-  com.apple.analyticsd com.apple.audioanalyticsd com.apple.ecosystemanalyticsd com.apple.wifianalyticsd
+  com.apple.analyticsd com.apple.audioanalyticsd com.apple.audiomxd com.apple.corespeechd_system
+  com.apple.ecosystemanalyticsd com.apple.wifianalyticsd
   com.apple.osanalytics.osanalyticshelper com.apple.systemstats.analysis com.apple.systemstats.daily
   com.apple.systemstats.microstackshot_periodic com.apple.spindump com.apple.metadata.mds.spindump
   com.apple.PerfPowerServices com.apple.PerfPowerServicesExtended com.apple.perfpowermetricd

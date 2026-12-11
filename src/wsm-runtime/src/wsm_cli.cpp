@@ -342,17 +342,46 @@ int main(int argc, char** argv) {
     }
 
     if (cmd == "audio-verify") {
+        const auto ep = wsm::services::probe_audio_endpoints();
+        std::cout << "Host output endpoint: " << (ep.has_output ? ep.output_device_name : "(none)");
+        if (ep.output_sample_rate > 0) {
+            std::cout << " (" << ep.output_sample_rate << " Hz, " << ep.output_channels << " ch)";
+        }
+        std::cout << "\nHost input endpoint:  " << (ep.has_input ? ep.input_device_name : "(none)") << "\n";
+
         wsm::services::WasapiAudioBridge audio;
-        if (!audio.initialize(48000, 2)) {
+        if (!audio.initialize(48000, 2, 20, 200)) {
             std::cerr << "WASAPI initialization failed.\n";
             return 1;
         }
-        std::cout << "WASAPI initialized on endpoint: " << audio.device_name() << "\n";
+        std::cout << "WASAPI initialized on endpoint: " << audio.device_name()
+                  << " | active_after_init=" << (audio.is_stream_active() ? "yes" : "no (lazy)") << "\n";
+
+        // 1. Silence must not wake up the Windows Audio Engine.
         std::vector<float> silence(480 * 2, 0.0f);
-        bool ok = audio.write_float_pcm(silence.data(), 480);
-        std::cout << "PCM buffer submission: " << (ok ? "OK" : "FAIL") << "\n";
+        bool ok_silent = audio.write_float_pcm(silence.data(), 480, 2);
+        const bool stayed_idle = !audio.is_stream_active();
+        std::cout << "Silence gating: " << ((ok_silent && stayed_idle) ? "OK (stream stayed idle)" : "FAIL") << "\n";
+
+        // 2. Non-silent audio activates the stream lazily and submits frames.
+        std::vector<float> pulse(480 * 2, 0.001f);
+        bool ok_active = audio.write_float_pcm(pulse.data(), 480, 2);
+        const bool became_active = audio.is_stream_active();
+        std::cout << "Active PCM submission: " << ((ok_active && became_active) ? "OK" : "FAIL") << "\n";
+
+        // 3. Muting immediately suspends the stream to zero overhead.
+        audio.set_muted(true);
+        const bool suspended_on_mute = !audio.is_stream_active();
+        const auto st = audio.stats();
+        std::cout << "Mute auto-suspend: " << (suspended_on_mute ? "OK" : "FAIL")
+                  << " | format=" << st.sample_rate << "Hz/" << st.channels << "ch"
+                  << " | buffer_frames=" << st.buffer_frames
+                  << " | written=" << st.frames_written
+                  << " | skipped_silent=" << st.silent_frames_skipped
+                  << " | idle_suspends=" << st.idle_suspends << "\n";
+
         audio.shutdown();
-        return ok ? 0 : 1;
+        return (ok_silent && stayed_idle && ok_active && became_active && suspended_on_mute) ? 0 : 1;
     }
 
     print_usage();

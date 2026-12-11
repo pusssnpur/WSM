@@ -34,5 +34,10 @@ reims-vgpu-headless-mode.patch, applied to reims-vgpu (a display without a windo
   size REIMS_VGPU_HEADLESS_MODE=<width>x<height> gives instead of a fixed 1920x1080, so the
   Mac screen size WSM's Settings chooses reaches macOS; WSM issue #165).
 
-reims-ctl (cargo install from reims-vgpu 3731afd): reims-ctl-windows-arm64-tcg.patch
-(Windows on arm64 runs the x86-64 guest on TCG; REIMS_ACCEL=tcg asks for TCG anywhere).
+reims-ctl (cargo install from reims-vgpu 3731afd):
+- reims-ctl-windows-arm64-tcg.patch (Windows on arm64 runs the x86-64 guest on TCG;
+  REIMS_ACCEL=tcg asks for TCG anywhere).
+- reims-ctl-low-overhead-audio.patch (WSM: removes emulated ich9-intel-hda / hda-output completely;
+  REIMS_AUDIO_SHM_PATH=<path> attaches a 2 MiB ivshmem-plain shared-memory ring at PCI slot 0x9
+  for zero-VM-exit WSM Pro Audio with no -audiodev; fallback virtio-sound uses 48 kHz mixeng bypass
+  with 20 ms timer and honors REIMS_AUDIO_INPUT=0).

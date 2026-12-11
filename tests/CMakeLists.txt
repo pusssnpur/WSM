@@ -48,3 +48,17 @@ endif()
 add_executable(wsm_graphics_fallback_tests wsm_graphics_fallback_tests.cpp)
 target_include_directories(wsm_graphics_fallback_tests PRIVATE ../src/wsm-runtime/include)
 add_test(NAME wsm_graphics_fallback_tests COMMAND wsm_graphics_fallback_tests)
+
+add_executable(wsm_audio_tests wsm_audio_tests.cpp)
+target_include_directories(wsm_audio_tests PRIVATE
+    ../src/wsm-proto/include
+    ../src/wsm-core/include
+    ../src/wsm-services/include
+)
+add_test(NAME wsm_audio_tests COMMAND wsm_audio_tests)
+
+add_executable(wsm_pro_audio_bench wsm_pro_audio_bench.cpp)
+target_include_directories(wsm_pro_audio_bench PRIVATE
+    ../src/wsm-proto/include
+    ../src/wsm-services/include
+)

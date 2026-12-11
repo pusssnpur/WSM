@@ -1296,7 +1296,7 @@ bool Provisioner::step_first_boot_setup() {
         fail("WSM couldn't enable the macOS runtime's network for first sign-in.");
         return false;
     }
-    if (reims("set " + vm_ + " --audio true") != 0) {
+    if (reims("set " + vm_ + " --audio true --env REIMS_AUDIO_LOW_OVERHEAD=1 --env REIMS_AUDIO_NO_HDA=1") != 0) {
         fail("WSM couldn't enable audio for the macOS runtime.");
         return false;
     }

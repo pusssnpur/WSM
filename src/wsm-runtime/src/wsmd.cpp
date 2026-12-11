@@ -7,6 +7,8 @@
 #include "wsm/qmp_unix.hpp"
 #include "wsm/compositor.hpp"
 #include "wsm/services.hpp"
+#include "wsm/pro_audio_engine.hpp"
+#include "wsm/audio_config.hpp"
 #include "wsm/app_registry.hpp"
 #include "wsm/guest_bridge.hpp"
 #include "wsm/shell_integration.hpp"
@@ -334,9 +336,14 @@ bool export_diagnostics(const std::string& root, std::string& out_path) {
         const fs::path qexe = fs::path(root) / "runtime" / "reims-ctl" / "qemu" / "current" / "bin" / "qemu-system-x86_64.exe";
         const auto qsize = fs::file_size(qexe, qec);
         r << "QEMU: " << (qec ? std::string("(missing)") : std::to_string(qsize) + " bytes") << "\n";
+        const auto aep = wsm::services::probe_audio_endpoints();
+        r << "Host audio output: " << (aep.has_output ? aep.output_device_name : "(none)");
+        if (aep.output_sample_rate > 0) r << " (" << aep.output_sample_rate << " Hz, " << aep.output_channels << " ch)";
+        r << "\nHost audio input: " << (aep.has_input ? aep.input_device_name : "(none)") << "\n";
     }
     fs::path vmdir = fs::path(root) / "runtime" / "reims-ctl" / "vms" / "wsm-default";
     r << "\n== vm.toml ==\n" << tail(vmdir / "vm.toml", 8192);
+    r << "\n== audio.json ==\n" << tail(fs::path(root) / "runtime" / "config" / "audio.json", 1024);
     r << "\n== runtime log (tail) ==\n" << tail(vmdir / "logs" / "qemu.log", 64 * 1024);
     r << "\n== setup log (tail) ==\n" << tail(fs::path(root) / "logs" / "provision.log", 64 * 1024);
     r << "\n== daemon runtime log (tail) ==\n" << tail(fs::path(root) / "logs" / "wsm-default-qemu.log", 32 * 1024);
@@ -693,6 +700,7 @@ int main() {
     wsm::compositor::RootlessCompositor compositor;
     wsm::services::ClipboardBridge clipboard;
     wsm::services::WasapiAudioBridge audio;
+    wsm::services::ProAudioEngine pro_audio;
     wsm::services::SharedFolderManager shared_folders;
     wsm::runtime::AppRegistry apps(wsm_root + "\\runtime\\config\\apps.json");
     apps.load();
@@ -988,7 +996,11 @@ int main() {
                     }
                     continue;
                 }
-                if (runtime.pause(e)) idle_paused_at = static_cast<int64_t>(GetTickCount64());
+                if (runtime.pause(e)) {
+                    audio.suspend();
+                    pro_audio.suspend();
+                    idle_paused_at = static_cast<int64_t>(GetTickCount64());
+                }
             }
         }
     }).detach();
@@ -1103,9 +1115,49 @@ int main() {
         while (GetMessageW(&m, nullptr, 0, 0) > 0) { TranslateMessage(&m); DispatchMessageW(&m); }
     }).detach();
 
-    if (audio.initialize(48000, 2)) {
-        std::cout << "[wsmd] WASAPI audio bridge ready on " << audio.device_name() << "\n";
+    // Probe host Windows audio endpoints without opening an active WASAPI stream.
+    // Holding a started IAudioClient idle forces audiodg.exe to mix silence every 10 ms;
+    // WasapiAudioBridge now initializes lazily only if direct PCM streaming is actually used.
+    std::mutex audio_ep_mu;
+    wsm::services::AudioEndpointInfo cached_audio_ep = wsm::services::probe_audio_endpoints();
+    int64_t cached_audio_ep_ms = static_cast<int64_t>(GetTickCount64());
+    auto host_audio_endpoints = [&](bool force = false) {
+        std::lock_guard<std::mutex> lk(audio_ep_mu);
+        const int64_t now = static_cast<int64_t>(GetTickCount64());
+        if (force || now - cached_audio_ep_ms > 5000) {
+            cached_audio_ep = wsm::services::probe_audio_endpoints();
+            cached_audio_ep_ms = now;
+        }
+        return cached_audio_ep;
+    };
+    if (cached_audio_ep.has_output) {
+        std::cout << "[wsmd] Host audio output ready (idle, zero overhead): " << cached_audio_ep.output_device_name << "\n";
     }
+    auto sync_pro_audio_engine = [&]() {
+        if (runtime.audio_mode() == wsm::core::AudioMode::ProAudio) {
+            if (!pro_audio.is_running()) {
+                wsm::services::ProAudioConfig pcfg{};
+                pcfg.shm_file_path = runtime.pro_audio_shm_path();
+                const std::string saved_json = read_file_text(wsm_root + "\\runtime\\config\\audio.json");
+                if (!saved_json.empty()) {
+                    const auto acfg = wsm::core::parse_audio_config_json(saved_json);
+                    pcfg.sample_rate = acfg.sample_rate;
+                    pcfg.period_frames = acfg.period_frames;
+                    pcfg.idle_suspend_ms = acfg.idle_suspend_ms;
+                }
+                std::string perr;
+                if (pro_audio.start(pcfg, perr)) {
+                    std::cout << "[wsmd] WSM Pro Audio shared-memory engine ready (" << pcfg.sample_rate
+                              << " Hz, " << pcfg.period_frames << " frames, AVRT Pro Audio)\n";
+                } else {
+                    std::cerr << "[wsmd] WSM Pro Audio warning: " << perr << "\n";
+                }
+            }
+        } else if (pro_audio.is_running()) {
+            pro_audio.stop();
+        }
+    };
+    sync_pro_audio_engine();
 
     {
         std::string sf_err;
@@ -1423,7 +1475,8 @@ int main() {
                  << ",\"headless\":" << (vm_cfg.headless ? "true" : "false")
                  << ",\"reims_vgpu\":" << (vm_cfg.enable_reims_vgpu ? "true" : "false")
                  << ",\"compositor_gpu\":\"" << json_escape_str(compositor.gpu_adapter_name())
-                 << "\",\"audio_device\":\"" << json_escape_str(audio.device_name())
+                 << "\",\"audio_device\":\"" << json_escape_str(audio.is_initialized() ? audio.device_name() : host_audio_endpoints().output_device_name)
+                 << "\",\"audio_mode\":\"" << wsm::core::audio_mode_name(runtime.audio_mode())
                  << "\"}";
             resp = http_response(200, "OK", body.str());
         } else if (method == "GET" && path == "/api/vm/log") {
@@ -1441,6 +1494,7 @@ int main() {
         } else if (method == "POST" && path == "/api/vm/sleep") {
             // Pause: no CPU use, apps open again in seconds.
             std::string e; bool ok = runtime.pause(e);
+            if (ok) { audio.suspend(); pro_audio.suspend(); }
             resp = http_response(200, "OK", std::string("{\"ok\":") + (ok ? "true" : "false") + "}");
         } else if (method == "POST" && path == "/api/vm/stop") {
             // A real OS shutdown first: macOS's normal "quit apps" shutdown waits forever on an
@@ -1601,6 +1655,114 @@ int main() {
                 resp = http_response(200, "OK", "{\"ok\":true,\"mode\":\"" + want + "\"}");
             } else {
                 resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(gfx_err) + "\"}");
+            }
+        } else if (method == "GET" && path == "/api/settings/audio") {
+            const bool installed = std::filesystem::exists(runtime.vm_dir() + "\\vm.toml");
+            const auto ep = host_audio_endpoints(true);
+            const auto mode = installed ? runtime.audio_mode() : wsm::core::AudioMode::Standard;
+            const bool running = runtime.status().pid != 0;
+            const bool guest_up = streamer.watching();
+            int guest_volume = -1;
+            bool guest_muted = audio.is_muted();
+            if (guest_up && mode != wsm::core::AudioMode::Off) {
+                std::string vol_out;
+                if (streamer.quick("osascript -e 'get volume settings' 2>/dev/null", &vol_out, 2000, false) == 0) {
+                    wsm::core::parse_osascript_volume_settings(vol_out, guest_volume, guest_muted);
+                }
+            }
+            const auto ptel = pro_audio.telemetry();
+            std::ostringstream o;
+            o << "{\"installed\":" << (installed ? "true" : "false")
+              << ",\"mode\":\"" << wsm::core::audio_mode_name(mode) << "\""
+              << ",\"enabled\":" << (installed ? (runtime.audio_enabled() ? "true" : "false") : "true")
+              << ",\"backend\":\"" << json_escape_str(installed ? runtime.audio_backend() : std::string("auto")) << "\""
+              << ",\"low_overhead\":true"
+              << ",\"host_output\":" << (ep.has_output ? "true" : "false")
+              << ",\"host_input\":" << (ep.has_input ? "true" : "false")
+              << ",\"host_output_device\":\"" << json_escape_str(ep.output_device_name) << "\""
+              << ",\"host_input_device\":\"" << json_escape_str(ep.input_device_name) << "\""
+              << ",\"host_sample_rate\":" << ep.output_sample_rate
+              << ",\"host_channels\":" << ep.output_channels
+              << ",\"running\":" << (running ? "true" : "false")
+              << ",\"guest_connected\":" << (guest_up ? "true" : "false")
+              << ",\"guest_volume\":" << guest_volume
+              << ",\"guest_muted\":" << (guest_muted ? "true" : "false")
+              << ",\"pro_audio\":{\"running\":" << (ptel.running ? "true" : "false")
+              << ",\"stream_active\":" << (ptel.stream_active ? "true" : "false")
+              << ",\"using_audioclient3\":" << (ptel.using_audioclient3 ? "true" : "false")
+              << ",\"avrt_boosted\":" << (ptel.avrt_boosted ? "true" : "false")
+              << ",\"sample_rate\":" << ptel.sample_rate
+              << ",\"actual_period_frames\":" << ptel.actual_period_frames
+              << ",\"frames_rendered\":" << ptel.frames_rendered
+              << ",\"underruns\":" << ptel.underruns
+              << "}}";
+            resp = http_response(200, "OK", o.str());
+        } else if (method == "POST" && path == "/api/settings/audio") {
+            std::string body = extract_http_body(req);
+            // Accept either raw mode ("pro-audio", "standard", "output-only", "muted", "off") or JSON {"mode":"..."}.
+            std::string raw_mode = body;
+            if (const auto mp = body.find("\"mode\""); mp != std::string::npos) {
+                const auto colon = body.find(':', mp + 6);
+                const auto a = (colon != std::string::npos) ? body.find('"', colon + 1) : std::string::npos;
+                const auto b = (a != std::string::npos) ? body.find('"', a + 1) : std::string::npos;
+                if (a != std::string::npos && b != std::string::npos) raw_mode = body.substr(a + 1, b - a - 1);
+            }
+            wsm::core::AudioMode want = wsm::core::AudioMode::Standard;
+            std::string aud_err;
+            if (!wsm::core::try_parse_audio_mode(raw_mode, want)) {
+                aud_err = "Choose one of the listed audio modes.";
+            }
+            if (aud_err.empty() && runtime.set_audio_mode(want, aud_err)) {
+                const bool mute_host = (want == wsm::core::AudioMode::Muted || want == wsm::core::AudioMode::Off);
+                audio.set_muted(mute_host);
+                pro_audio.set_muted(mute_host);
+                sync_pro_audio_engine();
+                const bool running = runtime.status().pid != 0;
+                resp = http_response(200, "OK",
+                    std::string("{\"ok\":true,\"mode\":\"") + wsm::core::audio_mode_name(want) +
+                    "\",\"restart_needed\":" + (running ? "true" : "false") + "}");
+            } else {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"" + json_escape_str(aud_err) + "\"}");
+            }
+        } else if (method == "POST" && path == "/api/audio/mute") {
+            const std::string val = extract_http_body(req);
+            const bool is_on = (val == "on" || val == "true" || val == "1");
+            const bool is_off = (val == "off" || val == "false" || val == "0");
+            if (!is_on && !is_off) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Send on or off.\"}");
+            } else {
+                audio.set_muted(is_on);
+                pro_audio.set_muted(is_on);
+                bool guest_applied = false;
+                if (streamer.watching()) {
+                    const std::string cmd = is_on
+                        ? "osascript -e 'set volume output muted true' 2>/dev/null"
+                        : "osascript -e 'set volume output muted false' 2>/dev/null";
+                    guest_applied = (streamer.quick(cmd, nullptr, 3000, false) == 0);
+                }
+                resp = http_response(200, "OK",
+                    std::string("{\"ok\":true,\"muted\":") + (is_on ? "true" : "false") +
+                    ",\"guest_applied\":" + (guest_applied ? "true" : "false") + "}");
+            }
+        } else if (method == "POST" && path == "/api/audio/volume") {
+            const std::string val = extract_http_body(req);
+            char* endptr = nullptr;
+            const long pct = std::strtol(val.c_str(), &endptr, 10);
+            if (endptr == val.c_str() || pct < 0 || pct > 100) {
+                resp = http_response(400, "Bad Request", "{\"ok\":false,\"error\":\"Volume must be 0 to 100.\"}");
+            } else {
+                const float gain = static_cast<float>(pct) / 100.0f;
+                audio.set_volume(gain);
+                pro_audio.set_volume(gain);
+                bool guest_applied = false;
+                if (streamer.watching()) {
+                    guest_applied = (streamer.quick(
+                        "osascript -e 'set volume output volume " + std::to_string(pct) + "' 2>/dev/null",
+                        nullptr, 3000, false) == 0);
+                }
+                resp = http_response(200, "OK",
+                    "{\"ok\":true,\"volume\":" + std::to_string(pct) +
+                    ",\"guest_applied\":" + (guest_applied ? "true" : "false") + "}");
             }
         } else if (method == "GET" && path == "/api/update/status") {
             resp = http_response(200, "OK", updater.state_json());
@@ -1987,6 +2149,7 @@ int main() {
 
     closesocket(listen_sock);
     guest_bridge.stop();
+    pro_audio.stop();
     audio.shutdown();
     clipboard.stop();
     compositor.stop();

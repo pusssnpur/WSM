@@ -1,0 +1,106 @@
+diff --git a/crates/reims-ctl/src/qemu.rs b/crates/reims-ctl/src/qemu.rs
+index 4c80cfb..446f241 100644
+--- a/crates/reims-ctl/src/qemu.rs
++++ b/crates/reims-ctl/src/qemu.rs
+@@ -465,12 +465,19 @@ fn q35(vm: &Vm, ctx: &Ctx, a: &mut Vec<String>) -> Result<()> {
+             &crate::usb::device_arg(u, crate::usb::bus(c.profile))?,
+         ]);
+     }
+-    if c.audio.enabled {
++    // WSM: emulated ich9-intel-hda / hda-output are removed to eliminate HDA VM-exit overhead.
++    // When REIMS_AUDIO_SHM_PATH is set, expose the 2 MiB lock-free WSM Pro Audio shared-memory
++    // ring via ivshmem-plain at slot 0x9 (zero -audiodev / zero audio VM exits).
++    if let Some(shm) = env_nonempty(vm, "REIMS_AUDIO_SHM_PATH") {
++        push(&[
++            "-object",
++            &format!("memory-backend-file,id=wsmaudio,mem-path={},size=2M,share=on", opt(shm)),
++            "-device",
++            "ivshmem-plain,id=proaudio,memdev=wsmaudio,addr=0x9",
++        ]);
++    } else if c.audio.enabled {
+         let sound = virtio_sound(vm, ctx, Some(("0x7", "0x8")));
+         push(&sound.iter().map(String::as_str).collect::<Vec<_>>());
+-        // At ICH9's own slot for it.
+-        push(&["-device", "ich9-intel-hda,id=hda,addr=0x1b"]);
+-        push(&["-device", "hda-output,bus=hda.0,audiodev=snd0"]);
+     }
+     Ok(())
+ }
+@@ -632,6 +639,22 @@ fn audio_backend<'a>(vm: &'a Vm, ctx: &'a Ctx) -> &'a str {
+         .unwrap_or(&ctx.audio_backend)
+ }
+ 
++fn env_flag(vm: &Vm, key: &str) -> bool {
++    vm.config.extra_env.get(key).is_some_and(|v| v == "1")
++}
++
++fn env_disabled(vm: &Vm, key: &str) -> bool {
++    vm.config.extra_env.get(key).is_some_and(|v| v == "0")
++}
++
++fn env_nonempty<'a>(vm: &'a Vm, key: &str) -> Option<&'a str> {
++    vm.config
++        .extra_env
++        .get(key)
++        .map(String::as_str)
++        .filter(|v| !v.trim().is_empty())
++}
++
+ /// QEMU's DirectSound (`dsound`) opens Windows' output and recording devices as QEMU starts, and
+ /// QEMU ends where there is no output device. Where Windows has none, the VM's sound goes to
+ /// `none`; where it has no recording device, the input device alone gets an audiodev of its own,
+@@ -649,10 +672,29 @@ pub fn sound_routing(backend: &str, devices: crate::os::SoundDevices) -> (&str,
+ /// stream alone and one with an input stream alone, which records from an audiodev of its own,
+ /// `none`, where [`sound_routing`] keeps the input apart. At `slots`, the output's and the
+ /// input's, where given (q35's); where QEMU puts them otherwise (vmapple's).
++/// WSM low-overhead options via `[extra_env]`:
++/// - `REIMS_AUDIO_SHM_PATH=<path>`: handled in `q35()` via `ivshmem-plain` (zero -audiodev / HDA).
++/// - `REIMS_AUDIO_LOW_OVERHEAD=1`: on `dsound`, bypasses QEMU's 44.1 kHz s16 mixing engine
++///   (native 48 kHz f32 passthrough) and sets `timer-period=20000`.
++/// - `REIMS_AUDIO_INPUT=0`: omits the virtual microphone device and sets `in.voices=0`.
+ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String> {
+-    let (backend, input_apart) = sound_routing(audio_backend(vm, ctx), ctx.sound);
+-    let mut a = vec!["-audiodev".to_string(), format!("{},id=snd0", opt(backend))];
+-    if input_apart {
++    let want_input = !env_disabled(vm, "REIMS_AUDIO_INPUT");
++    let low_overhead = env_flag(vm, "REIMS_AUDIO_LOW_OVERHEAD");
++    let (backend, mut input_apart) = sound_routing(audio_backend(vm, ctx), ctx.sound);
++    if !want_input {
++        input_apart = false;
++    }
++    let mut dev = format!("{},id=snd0", opt(backend));
++    if low_overhead && backend == "dsound" {
++        dev.push_str(",timer-period=20000,out.mixing-engine=off,out.fixed-settings=off");
++        if want_input && !input_apart {
++            dev.push_str(",in.mixing-engine=off,in.fixed-settings=off");
++        } else {
++            dev.push_str(",in.voices=0");
++        }
++    }
++    let mut a = vec!["-audiodev".to_string(), dev];
++    if want_input && input_apart {
+         a.extend(["-audiodev".to_string(), "none,id=sndin".to_string()]);
+     }
+     let at = |slot: Option<&str>| slot.map_or(String::new(), |s| format!(",addr={s}"));
+@@ -663,12 +705,16 @@ fn virtio_sound(vm: &Vm, ctx: &Ctx, slots: Option<(&str, &str)>) -> Vec<String>
+             "virtio-sound-pci,id=audio,audiodev=snd0{},streams=1",
+             at(slots.map(|s| s.0))
+         ),
+-        "-device".to_string(),
+-        format!(
+-            "virtio-sound-pci,id=audioin,audiodev={input}{},streams=1,input-streams=1",
+-            at(slots.map(|s| s.1))
+-        ),
+     ]);
++    if want_input {
++        a.extend([
++            "-device".to_string(),
++            format!(
++                "virtio-sound-pci,id=audioin,audiodev={input}{},streams=1,input-streams=1",
++                at(slots.map(|s| s.1))
++            ),
++        ]);
++    }
+     a
+ }
+ 

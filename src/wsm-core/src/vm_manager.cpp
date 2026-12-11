@@ -93,9 +93,20 @@ std::string VmManager::build_qemu_command(const VmConfig& cfg) const {
         << "hostfwd=tcp:127.0.0.1:" << cfg.ssh_forward_port << "-:22 "
         << "-device virtio-net-pci,netdev=net0,addr=0x3 ";
 
-    // DirectSound + VirtIO audio on explicit PCI slot 0x7
-    cmd << "-audiodev dsound,id=snd0 "
-        << "-device virtio-sound-pci,id=audio,audiodev=snd0,addr=0x7,streams=1 ";
+    // Zero-VM-exit WSM Pro Audio shared-memory ring (or low-overhead VirtIO fallback; no HDA)
+    {
+        QemuAudioOptions aopts{};
+        aopts.mode = cfg.audio_mode;
+        aopts.backend = cfg.audio_backend;
+        aopts.shm_path = cfg.audio_shm_path;
+        aopts.sample_rate = cfg.audio_sample_rate;
+        aopts.timer_period_us = cfg.audio_timer_period_us;
+        aopts.bypass_mixeng = cfg.audio_low_overhead;
+        const std::string audio_args = build_qemu_audio_args(aopts);
+        if (!audio_args.empty()) {
+            cmd << audio_args << " ";
+        }
+    }
 
     // QMP control socket on localhost TCP + guest serial log
     cmd << "-qmp tcp:127.0.0.1:" << cfg.qmp_port << ",server=on,wait=off "
