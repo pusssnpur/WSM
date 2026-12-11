@@ -105,6 +105,8 @@ jobs:
           if ($LASTEXITCODE -ge 8) { throw "robocopy prebuilt failed ($LASTEXITCODE)" }
           & robocopy (Join-Path $extracted "runtime\reims-ctl\qemu\current") "runtime\reims-ctl\qemu\current" /E /NFL /NDL /NJH /NJS /NP | Out-Null
           if ($LASTEXITCODE -ge 8) { throw "robocopy qemu failed ($LASTEXITCODE)" }
+          $global:LASTEXITCODE = 0
+          exit 0
 
       - name: Build patched reims-ctl.exe (zero-HDA + Pro Audio SHM ivshmem support)
         shell: pwsh

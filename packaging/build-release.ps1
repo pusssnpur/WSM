@@ -30,6 +30,7 @@ function Copy-Dir($from, $to, [string[]]$excludeFiles = @(), [string[]]$excludeD
     if ($excludeDirs.Count)  { $args += '/XD'; $args += $excludeDirs }
     & robocopy @args | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "copy failed: $from -> $to (robocopy $LASTEXITCODE)" }
+    $global:LASTEXITCODE = 0
 }
 
 # Fresh stage every time: an old stage once picked up a WebView2 browser cache.

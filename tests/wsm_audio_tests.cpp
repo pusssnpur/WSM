@@ -197,7 +197,13 @@ void test_pro_audio_shm_ring() {
             }
             uint32_t written = 0;
             while (written < kFrames) {
-                written += ring.guest_write_playback(buf.data() + written * 2, kFrames - written);
+                const uint32_t avail = ring.playback_free_frames();
+                if (avail == 0) {
+                    std::this_thread::yield();
+                    continue;
+                }
+                const uint32_t chunk = (kFrames - written < avail) ? (kFrames - written) : avail;
+                written += ring.guest_write_playback(buf.data() + written * 2, chunk);
             }
         }
     });
