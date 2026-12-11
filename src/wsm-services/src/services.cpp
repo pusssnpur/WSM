@@ -2,8 +2,6 @@
 
 #include <windows.h>
 #include <mmreg.h>
-#include <ks.h>
-#include <ksmedia.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <functiondiscoverykeys_devpkey.h>
@@ -365,9 +363,12 @@ struct WasapiAudioBridge::Impl {
         desired.Format.nAvgBytesPerSec = requested_sample_rate * desired.Format.nBlockAlign;
         desired.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
         desired.Samples.wValidBitsPerSample = 32;
+        constexpr DWORD kSpeakerFrontLeft = 0x1u;
+        constexpr DWORD kSpeakerFrontRight = 0x2u;
+        constexpr DWORD kSpeakerFrontCenter = 0x4u;
         desired.dwChannelMask = (requested_channels == 1)
-            ? SPEAKER_FRONT_CENTER
-            : (SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT);
+            ? kSpeakerFrontCenter
+            : (kSpeakerFrontLeft | kSpeakerFrontRight);
         desired.SubFormat = kSubtypeIeeeFloat;
 
         const DWORD auto_flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;

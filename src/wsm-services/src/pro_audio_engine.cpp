@@ -2,8 +2,6 @@
 
 #include <windows.h>
 #include <mmreg.h>
-#include <ks.h>
-#include <ksmedia.h>
 #include <mmdeviceapi.h>
 #include <audioclient.h>
 #include <avrt.h>
@@ -329,7 +327,9 @@ struct ProAudioEngine::Impl {
                 desired.Format.nAvgBytesPerSec = cfg.sample_rate * desired.Format.nBlockAlign;
                 desired.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
                 desired.Samples.wValidBitsPerSample = 32;
-                desired.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+                constexpr DWORD kSpeakerFrontLeft = 0x1u;
+                constexpr DWORD kSpeakerFrontRight = 0x2u;
+                desired.dwChannelMask = kSpeakerFrontLeft | kSpeakerFrontRight;
                 desired.SubFormat = kProSubtypeIeeeFloat;
 
                 const REFERENCE_TIME dur = static_cast<REFERENCE_TIME>(cfg.period_frames) * 10000000LL / cfg.sample_rate;
