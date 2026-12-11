@@ -1,5 +1,4 @@
 using System;
-using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
@@ -30,6 +29,7 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromSeconds(2) };
     private readonly ObservableCollection<UsbItem> _usbItems = new();
     private bool _hydrating;
+    private string _graphicsMode = "reims-vgpu";
 
     public MainWindow()
     {
@@ -42,7 +42,7 @@ public sealed partial class MainWindow : Window
         _timer.Tick += async (_, _) => await RefreshLiveAsync();
         _timer.Start();
 
-        _ = LoadAllAsync();
+        _ = InitAsync();
     }
 
     private void TrySetWindowIcon()
@@ -52,10 +52,7 @@ public sealed partial class MainWindow : Window
             string? dir = Path.GetDirectoryName(Environment.ProcessPath);
             if (string.IsNullOrEmpty(dir)) return;
             string ico = Path.Combine(dir, "Assets", "wsm.ico");
-            if (File.Exists(ico))
-            {
-                AppWindow.SetIcon(ico);
-            }
+            if (File.Exists(ico)) AppWindow.SetIcon(ico);
         }
         catch
         {
@@ -69,6 +66,54 @@ public sealed partial class MainWindow : Window
         StatusBanner.IsOpen = true;
     }
 
+    private static string ExtractError(string body, string fallback)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            if (doc.RootElement.TryGetProperty("error", out var err))
+            {
+                string? msg = err.GetString();
+                if (!string.IsNullOrWhiteSpace(msg)) return msg;
+            }
+        }
+        catch
+        {
+        }
+        return fallback;
+    }
+
+    private async Task<bool> EnsureDaemonAsync()
+    {
+        if (await _api.WaitForDaemonAsync(1200)) return true;
+
+        try
+        {
+            string? dir = Path.GetDirectoryName(Environment.ProcessPath);
+            if (!string.IsNullOrEmpty(dir))
+            {
+                string wsmd = Path.Combine(dir, "wsmd.exe");
+                if (File.Exists(wsmd))
+                {
+                    Process.Start(new ProcessStartInfo
+                    {
+                        FileName = wsmd,
+                        WorkingDirectory = dir,
+                        CreateNoWindow = true,
+                        UseShellExecute = false
+                    });
+                }
+            }
+        }
+        catch
+        {
+        }
+
+        if (await _api.WaitForDaemonAsync(5000)) return true;
+        ShowStatus("Could not connect to WSM background service (wsmd.exe).", InfoBarSeverity.Error);
+        return false;
+    }
+
     private void NavView_SelectionChanged(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
         if (args.SelectedItem is not NavigationViewItem item) return;
@@ -78,6 +123,12 @@ public sealed partial class MainWindow : Window
         PageAudio.Visibility = tag == "audio" ? Visibility.Visible : Visibility.Collapsed;
         PageDevices.Visibility = tag == "devices" ? Visibility.Visible : Visibility.Collapsed;
         PageUpdates.Visibility = tag == "updates" ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task InitAsync()
+    {
+        if (!await EnsureDaemonAsync()) return;
+        await LoadAllAsync();
     }
 
     private async Task LoadAllAsync()
@@ -96,11 +147,8 @@ public sealed partial class MainWindow : Window
                 IdleShutdownToggle.IsOn = idEl.GetBoolean();
 
             using var scale = await _api.GetJsonAsync("/api/settings/ui-scale");
-            if (scale?.RootElement.TryGetProperty("scale", out var scEl) == true)
-            {
-                string val = scEl.GetString() ?? "auto";
-                SelectComboByTag(UiScaleBox, val);
-            }
+            if (scale?.RootElement.TryGetProperty("setting", out var scEl) == true)
+                SelectComboByTag(UiScaleBox, scEl.GetString() ?? "auto");
 
             using var smf = await _api.GetJsonAsync("/api/settings/start-menu-folder");
             if (smf?.RootElement.TryGetProperty("enabled", out var smEl) == true)
@@ -127,50 +175,69 @@ public sealed partial class MainWindow : Window
         if (status is not null)
         {
             var root = status.RootElement;
-            string state = root.TryGetProperty("state", out var st) ? (st.GetString() ?? "unknown") : "unknown";
-            string ver = root.TryGetProperty("macos_version", out var mv) ? (mv.GetString() ?? "macOS") : "macOS";
-            RtTitle.Text = string.IsNullOrWhiteSpace(ver) ? "macOS Runtime" : ver;
+            string state = root.TryGetProperty("state", out var st) ? (st.GetString() ?? "stopped") : "stopped";
+            RtTitle.Text = "macOS Runtime";
             RtStateText.Text = $"State: {state}";
             RtToggleBtn.Content = state == "running" ? "Sleep" : "Start";
         }
 
         using var storage = await _api.GetJsonAsync("/api/system/storage");
-        if (storage is not null && storage.RootElement.TryGetProperty("disk_used_gb", out var du))
+        if (storage is not null && storage.RootElement.TryGetProperty("drive", out var drv))
         {
-            double used = du.GetDouble();
-            double total = storage.RootElement.TryGetProperty("disk_size_gb", out var ds) ? ds.GetDouble() : 0;
-            StorageNote.Text = total > 0 ? $"Using {used:F1} GB of {total:F0} GB virtual disk." : $"Using {used:F1} GB.";
+            string bus = storage.RootElement.TryGetProperty("bus", out var bEl) ? (bEl.GetString() ?? "") : "";
+            StorageNote.Text = $"Runtime disk on {drv.GetString()} ({bus}).";
         }
 
-        using var setup = await _api.GetJsonAsync("/api/setup/plan");
-        if (setup is not null)
+        bool installed = false;
+        using (var gfx = await _api.GetJsonAsync("/api/settings/graphics"))
         {
-            var r = setup.RootElement;
-            bool complete = r.TryGetProperty("setup_complete", out var sc) && sc.GetBoolean();
-            if (complete)
+            if (gfx is not null && gfx.RootElement.TryGetProperty("installed", out var instEl))
+            {
+                installed = instEl.GetBoolean();
+            }
+        }
+
+        using var prog = await _api.GetJsonAsync("/api/setup/progress");
+        bool setupRunning = prog is not null && prog.RootElement.TryGetProperty("running", out var runEl) && runEl.GetBoolean();
+        if (setupRunning && prog is not null)
+        {
+            int pct = prog.RootElement.TryGetProperty("percent", out var pEl) ? pEl.GetInt32() : 0;
+            string stage = prog.RootElement.TryGetProperty("stage", out var sEl) ? (sEl.GetString() ?? "Setting up macOS...") : "Setting up macOS...";
+            SetupProgress.Visibility = Visibility.Visible;
+            SetupProgress.Value = pct;
+            SetupNote.Text = $"{stage} ({pct}%)";
+            StartSetupBtn.IsEnabled = false;
+
+            RuntimeSetupBanner.Title = "Installing macOS Runtime...";
+            RuntimeSetupBanner.Message = $"{stage} ({pct}%)";
+            RuntimeSetupBanner.Severity = InfoBarSeverity.Informational;
+            BannerSetupProgress.Visibility = Visibility.Visible;
+            BannerSetupProgress.Value = pct;
+            BannerInstallRuntimeBtn.IsEnabled = false;
+            RuntimeSetupBanner.IsOpen = true;
+        }
+        else
+        {
+            SetupProgress.Visibility = Visibility.Collapsed;
+            BannerSetupProgress.Visibility = Visibility.Collapsed;
+            StartSetupBtn.IsEnabled = true;
+            BannerInstallRuntimeBtn.IsEnabled = true;
+
+            if (installed)
             {
                 SetupNote.Text = "macOS runtime is installed and ready.";
                 StartSetupBtn.Visibility = Visibility.Collapsed;
+                RuntimeSetupBanner.IsOpen = false;
             }
             else
             {
                 SetupNote.Text = "macOS runtime is not installed yet. Click Install macOS Runtime to download and configure it.";
                 StartSetupBtn.Visibility = Visibility.Visible;
+                RuntimeSetupBanner.Title = "macOS Runtime Not Installed";
+                RuntimeSetupBanner.Message = "Install the macOS runtime to run Mac apps from your Windows Start Menu.";
+                RuntimeSetupBanner.Severity = InfoBarSeverity.Warning;
+                RuntimeSetupBanner.IsOpen = true;
             }
-        }
-
-        using var prog = await _api.GetJsonAsync("/api/setup/progress");
-        if (prog is not null && prog.RootElement.TryGetProperty("running", out var runEl) && runEl.GetBoolean())
-        {
-            int pct = prog.RootElement.TryGetProperty("percent", out var pEl) ? pEl.GetInt32() : 0;
-            string stage = prog.RootElement.TryGetProperty("stage", out var sEl) ? (sEl.GetString() ?? "") : "";
-            SetupProgress.Visibility = Visibility.Visible;
-            SetupProgress.Value = pct;
-            SetupNote.Text = $"{stage} ({pct}%)";
-        }
-        else
-        {
-            SetupProgress.Visibility = Visibility.Collapsed;
         }
     }
 
@@ -180,29 +247,32 @@ public sealed partial class MainWindow : Window
         if (res is not null)
         {
             var r = res.RootElement;
+            long curMem = r.TryGetProperty("memory_mib", out var cm) ? cm.GetInt64() : 5120;
+            long maxMem = r.TryGetProperty("max_mib", out var mm) ? mm.GetInt64() : 16384;
+            int curCpu = r.TryGetProperty("cpus", out var cc) ? cc.GetInt32() : 4;
+            int maxCpu = r.TryGetProperty("max_cpus", out var mc) ? mc.GetInt32() : 8;
+
             MemoryBox.Items.Clear();
-            if (r.TryGetProperty("memory_options_mib", out var memOpts))
+            for (long mib = 4096; mib <= Math.Max(4096, maxMem); mib += 1024)
             {
-                foreach (var m in memOpts.EnumerateArray())
-                {
-                    long mib = m.GetInt64();
-                    MemoryBox.Items.Add(new ComboBoxItem { Content = $"{mib / 1024} GB", Tag = mib.ToString() });
-                }
+                MemoryBox.Items.Add(new ComboBoxItem { Content = $"{mib / 1024} GB", Tag = mib.ToString() });
             }
-            if (r.TryGetProperty("memory_mib", out var curMem))
-                SelectComboByTag(MemoryBox, curMem.GetInt64().ToString());
+            if (curMem % 1024 != 0)
+            {
+                MemoryBox.Items.Add(new ComboBoxItem { Content = $"{curMem / 1024.0:F1} GB", Tag = curMem.ToString() });
+            }
+            SelectComboByTag(MemoryBox, curMem.ToString());
 
             CpuBox.Items.Clear();
-            if (r.TryGetProperty("cpu_options", out var cpuOpts))
+            for (int c = 2; c <= Math.Max(2, maxCpu); c += 2)
             {
-                foreach (var c in cpuOpts.EnumerateArray())
-                {
-                    int cpus = c.GetInt32();
-                    CpuBox.Items.Add(new ComboBoxItem { Content = $"{cpus} cores", Tag = cpus.ToString() });
-                }
+                CpuBox.Items.Add(new ComboBoxItem { Content = $"{c} cores", Tag = c.ToString() });
             }
-            if (r.TryGetProperty("cpus", out var curCpu))
-                SelectComboByTag(CpuBox, curCpu.GetInt32().ToString());
+            if (curCpu % 2 != 0)
+            {
+                CpuBox.Items.Add(new ComboBoxItem { Content = $"{curCpu} cores", Tag = curCpu.ToString() });
+            }
+            SelectComboByTag(CpuBox, curCpu.ToString());
             ApplyResourcesBtn.IsEnabled = false;
         }
 
@@ -210,17 +280,13 @@ public sealed partial class MainWindow : Window
         if (disp is not null)
         {
             var r = disp.RootElement;
+            string current = r.TryGetProperty("resolution", out var cur) ? (cur.GetString() ?? "2560x1440") : "2560x1440";
             DisplayBox.Items.Clear();
-            if (r.TryGetProperty("options", out var opts))
+            foreach (string size in new[] { "1920x1080", "2560x1440", "3200x1800", "3840x2160" })
             {
-                foreach (var o in opts.EnumerateArray())
-                {
-                    string v = o.GetString() ?? "";
-                    DisplayBox.Items.Add(new ComboBoxItem { Content = v, Tag = v });
-                }
+                DisplayBox.Items.Add(new ComboBoxItem { Content = size, Tag = size });
             }
-            if (r.TryGetProperty("current", out var cur))
-                SelectComboByTag(DisplayBox, cur.GetString() ?? "");
+            SelectComboByTag(DisplayBox, current);
             ApplyDisplayBtn.IsEnabled = false;
         }
 
@@ -228,10 +294,11 @@ public sealed partial class MainWindow : Window
         if (gfx is not null)
         {
             var r = gfx.RootElement;
-            string mode = r.TryGetProperty("mode", out var m) ? (m.GetString() ?? "reims") : "reims";
-            string note = r.TryGetProperty("note", out var n) ? (n.GetString() ?? "") : "";
-            GraphicsNote.Text = string.IsNullOrWhiteSpace(note) ? $"Active graphics mode: {mode}" : note;
-            GraphicsToggleBtn.Content = mode == "compatible" ? "Use Metal-to-Vulkan (reims-vgpu)" : "Use compatible graphics";
+            _graphicsMode = r.TryGetProperty("mode", out var m) ? (m.GetString() ?? "reims-vgpu") : "reims-vgpu";
+            string gpu = r.TryGetProperty("gpu", out var g) ? (g.GetString() ?? "Vulkan GPU") : "Vulkan GPU";
+            string hint = r.TryGetProperty("hint", out var h) ? (h.GetString() ?? "") : "";
+            GraphicsNote.Text = string.IsNullOrWhiteSpace(hint) ? $"{gpu} — mode: {_graphicsMode}" : $"{gpu} ({_graphicsMode}) — {hint}";
+            GraphicsToggleBtn.Content = _graphicsMode == "vmware-svga" ? "Use Metal-to-Vulkan (reims-vgpu)" : "Use compatible graphics";
         }
     }
 
@@ -300,51 +367,65 @@ public sealed partial class MainWindow : Window
 
     private async void RtToggle_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         string endpoint = RtToggleBtn.Content?.ToString() == "Sleep" ? "/api/vm/sleep" : "/api/vm/start";
-        await _api.PostTextAsync(endpoint);
+        var (ok, body) = await _api.PostTextAsync(endpoint);
+        if (!ok) ShowStatus(ExtractError(body, "Failed to change runtime state."), InfoBarSeverity.Error);
         await RefreshLiveAsync();
     }
 
     private async void RtStop_Click(object sender, RoutedEventArgs e)
     {
-        await _api.PostTextAsync("/api/vm/stop");
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/vm/stop");
+        if (!ok) ShowStatus(ExtractError(body, "Failed to shut down runtime."), InfoBarSeverity.Error);
         await RefreshLiveAsync();
     }
 
     private async void AutoStartToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_hydrating) return;
-        await _api.PostTextAsync("/api/settings/auto-start", AutoStartToggle.IsOn ? "1" : "0");
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/settings/auto-start", AutoStartToggle.IsOn ? "on" : "off");
+        if (!ok) ShowStatus(ExtractError(body, "Failed to update Start with Windows."), InfoBarSeverity.Error);
     }
 
     private async void IdleShutdownToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_hydrating) return;
-        await _api.PostTextAsync("/api/settings/idle-shutdown", IdleShutdownToggle.IsOn ? "1" : "0");
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/settings/idle-shutdown", IdleShutdownToggle.IsOn ? "on" : "off");
+        if (!ok) ShowStatus(ExtractError(body, "Failed to update idle shutdown."), InfoBarSeverity.Error);
     }
 
     private async void UiScaleBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
     {
         if (_hydrating || UiScaleBox.SelectedItem is not ComboBoxItem ci) return;
-        await _api.PostTextAsync("/api/settings/ui-scale", ci.Tag?.ToString() ?? "auto");
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/settings/ui-scale", ci.Tag?.ToString() ?? "auto");
+        if (!ok) ShowStatus(ExtractError(body, "Failed to update Mac app scale."), InfoBarSeverity.Error);
     }
 
     private async void StartMenuFolderToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_hydrating) return;
-        await _api.PostTextAsync("/api/settings/start-menu-folder", StartMenuFolderToggle.IsOn ? "1" : "0");
-        ShowStatus("Updated Start Menu shortcut organization.", InfoBarSeverity.Success);
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/settings/start-menu-folder", StartMenuFolderToggle.IsOn ? "on" : "off");
+        ShowStatus(ok ? "Updated Start Menu shortcut organization." : ExtractError(body, "Failed to update Start Menu folder."),
+                   ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
     }
 
     private async void SyncShortcuts_Click(object sender, RoutedEventArgs e)
     {
-        var (ok, _) = await _api.PostTextAsync("/api/apps/relink");
-        ShowStatus(ok ? "Synced all installed Mac apps to the Windows Start Menu." : "Could not sync Start Menu shortcuts.",
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/apps/relink");
+        ShowStatus(ok ? "Synced all installed Mac apps to the Windows Start Menu." : ExtractError(body, "Could not sync Start Menu shortcuts."),
                    ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
     }
 
     private async void InstallAppFile_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         var picker = new FileOpenPicker();
         InitializeWithWindow.Initialize(picker, WindowNative.GetWindowHandle(this));
         picker.FileTypeFilter.Add(".dmg");
@@ -354,14 +435,15 @@ public sealed partial class MainWindow : Window
         var file = await picker.PickSingleFileAsync();
         if (file is null) return;
         var (ok, body) = await _api.PostTextAsync("/api/apps/install", file.Path);
-        ShowStatus(ok ? $"Installing {file.Name} and adding to Start Menu..." : $"Install failed: {body}",
+        ShowStatus(ok ? $"Installing {file.Name} and adding to Start Menu..." : ExtractError(body, "App install failed."),
                    ok ? InfoBarSeverity.Informational : InfoBarSeverity.Error);
     }
 
     private async void FreeSpace_Click(object sender, RoutedEventArgs e)
     {
-        var (ok, _) = await _api.PostTextAsync("/api/vm/compact");
-        ShowStatus(ok ? "Disk compaction scheduled." : "Could not schedule compaction.",
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/vm/compact");
+        ShowStatus(ok ? "Disk compaction scheduled." : ExtractError(body, "Could not schedule compaction."),
                    ok ? InfoBarSeverity.Success : InfoBarSeverity.Warning);
     }
 
@@ -372,14 +454,12 @@ public sealed partial class MainWindow : Window
 
     private async void ApplyResources_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         if (MemoryBox.SelectedItem is not ComboBoxItem m || CpuBox.SelectedItem is not ComboBoxItem c) return;
-        var (ok, _) = await _api.PostJsonAsync("/api/settings/resources", new
-        {
-            memory_mib = long.Parse(m.Tag?.ToString() ?? "5120"),
-            cpus = int.Parse(c.Tag?.ToString() ?? "4")
-        });
+        string payload = $"{c.Tag} {m.Tag}";
+        var (ok, body) = await _api.PostTextAsync("/api/settings/resources", payload);
         ApplyResourcesBtn.IsEnabled = !ok;
-        ShowStatus(ok ? "Resources updated (takes effect on next runtime start)." : "Failed to update resources.",
+        ShowStatus(ok ? "Resources updated (takes effect on next runtime start)." : ExtractError(body, "Failed to update resources."),
                    ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
     }
 
@@ -390,16 +470,20 @@ public sealed partial class MainWindow : Window
 
     private async void ApplyDisplay_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         if (DisplayBox.SelectedItem is not ComboBoxItem d) return;
-        var (ok, _) = await _api.PostTextAsync("/api/settings/display", d.Tag?.ToString() ?? "");
+        var (ok, body) = await _api.PostTextAsync("/api/settings/display", d.Tag?.ToString() ?? "");
         ApplyDisplayBtn.IsEnabled = !ok;
-        ShowStatus(ok ? "Display size updated." : "Failed to update display size.",
+        ShowStatus(ok ? "Display size updated." : ExtractError(body, "Failed to update display size."),
                    ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
     }
 
     private async void GraphicsToggle_Click(object sender, RoutedEventArgs e)
     {
-        await _api.PostTextAsync("/api/settings/graphics", "toggle");
+        if (!await EnsureDaemonAsync()) return;
+        string want = _graphicsMode == "vmware-svga" ? "reims-vgpu" : "vmware-svga";
+        var (ok, body) = await _api.PostTextAsync("/api/settings/graphics", want);
+        if (!ok) ShowStatus(ExtractError(body, "Failed to switch graphics mode."), InfoBarSeverity.Error);
         await LoadResourcesAndDisplayAsync();
     }
 
@@ -410,11 +494,12 @@ public sealed partial class MainWindow : Window
 
     private async void ApplyAudio_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         if (AudioModeBox.SelectedItem is not ComboBoxItem a) return;
-        var (ok, _) = await _api.PostTextAsync("/api/settings/audio", a.Tag?.ToString() ?? "pro-audio");
+        var (ok, body) = await _api.PostTextAsync("/api/settings/audio", a.Tag?.ToString() ?? "pro-audio");
         ApplyAudioBtn.IsEnabled = !ok;
         await LoadAudioAsync();
-        ShowStatus(ok ? "Audio settings applied." : "Failed to update audio settings.",
+        ShowStatus(ok ? "Audio settings applied." : ExtractError(body, "Failed to update audio settings."),
                    ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
     }
 
@@ -426,28 +511,38 @@ public sealed partial class MainWindow : Window
 
     private async void AudioMuteBtn_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         bool muted = AudioMuteBtn.IsChecked == true;
-        await _api.PostTextAsync("/api/audio/mute", muted ? "1" : "0");
+        var (ok, body) = await _api.PostTextAsync("/api/audio/mute", muted ? "on" : "off");
+        if (!ok) ShowStatus(ExtractError(body, "Failed to toggle mute."), InfoBarSeverity.Error);
     }
 
     private async void ShareFolderToggle_Toggled(object sender, RoutedEventArgs e)
     {
         if (_hydrating) return;
-        await _api.PostTextAsync("/api/share", ShareFolderToggle.IsOn ? "1" : "0");
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/share", ShareFolderToggle.IsOn ? "on" : "off");
+        if (!ok) ShowStatus(ExtractError(body, "Failed to update Windows folder sharing."), InfoBarSeverity.Error);
     }
 
     private async void ShowPassword_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         using var res = await _api.GetJsonAsync("/api/settings/password");
         if (res is not null && res.RootElement.TryGetProperty("password", out var pw))
         {
             CurrentPasswordBox.Password = pw.GetString() ?? "";
             CurrentPasswordBox.PasswordRevealMode = PasswordRevealMode.Visible;
         }
+        else
+        {
+            ShowStatus("Runtime password is not set yet (install macOS runtime first).", InfoBarSeverity.Warning);
+        }
     }
 
     private async void SavePassword_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         string pw = NewPasswordBox.Password;
         if (pw.Length < 8)
         {
@@ -455,47 +550,63 @@ public sealed partial class MainWindow : Window
             return;
         }
         var (ok, body) = await _api.PostTextAsync("/api/settings/password", pw);
-        ShowStatus(ok ? "macOS runtime password updated." : $"Password change failed: {body}",
+        ShowStatus(ok ? "macOS runtime password updated." : ExtractError(body, "Password change failed."),
                    ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
     }
 
-    private async void RefreshUsb_Click(object sender, RoutedEventArgs e) => await LoadUsbAsync();
+    private async void RefreshUsb_Click(object sender, RoutedEventArgs e)
+    {
+        if (!await EnsureDaemonAsync()) return;
+        await LoadUsbAsync();
+    }
 
     private async void UsbAction_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         if (sender is not Button { Tag: UsbItem item }) return;
         string endpoint = item.Attached ? "/api/usb/detach" : "/api/usb/attach";
-        await _api.PostJsonAsync(endpoint, new { bus = item.Bus, address = item.Address, product = item.Product, vendor = item.Vendor });
+        var (ok, body) = await _api.PostJsonAsync(endpoint, new { bus = item.Bus, address = item.Address, product = item.Product, vendor = item.Vendor });
+        if (!ok) ShowStatus(ExtractError(body, "USB action failed."), InfoBarSeverity.Error);
         await LoadUsbAsync();
     }
 
     private async void StartSetup_Click(object sender, RoutedEventArgs e)
     {
-        await _api.PostTextAsync("/api/setup/begin");
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostJsonAsync("/api/setup/begin", new { license_accepted = true });
+        ShowStatus(ok ? "macOS runtime installation started." : ExtractError(body, "Could not start macOS setup."),
+                   ok ? InfoBarSeverity.Informational : InfoBarSeverity.Error);
         await RefreshLiveAsync();
     }
 
     private async void RepairSetup_Click(object sender, RoutedEventArgs e)
     {
-        await _api.PostTextAsync("/api/setup/repair");
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/setup/repair");
+        ShowStatus(ok ? "macOS runtime repair started." : ExtractError(body, "Could not start repair."),
+                   ok ? InfoBarSeverity.Informational : InfoBarSeverity.Error);
         await RefreshLiveAsync();
     }
 
     private async void CheckUpdates_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         await _api.PostTextAsync("/api/update/check");
         await LoadUpdatesAsync();
     }
 
     private async void InstallUpdate_Click(object sender, RoutedEventArgs e)
     {
-        await _api.PostTextAsync("/api/update/install");
+        if (!await EnsureDaemonAsync()) return;
+        var (ok, body) = await _api.PostTextAsync("/api/update/install");
+        if (!ok) ShowStatus(ExtractError(body, "Failed to install update."), InfoBarSeverity.Error);
     }
 
     private async void ExportDiagnostics_Click(object sender, RoutedEventArgs e)
     {
+        if (!await EnsureDaemonAsync()) return;
         var (ok, body) = await _api.PostTextAsync("/api/diagnostics/export");
-        ShowStatus(ok ? $"Diagnostics exported: {body}" : "Failed to export diagnostics.",
+        ShowStatus(ok ? $"Diagnostics exported: {body}" : ExtractError(body, "Failed to export diagnostics."),
                    ok ? InfoBarSeverity.Success : InfoBarSeverity.Error);
     }
 }

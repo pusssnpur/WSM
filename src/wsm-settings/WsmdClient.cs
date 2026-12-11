@@ -8,11 +8,36 @@ namespace WsmSettings;
 
 internal sealed class WsmdClient
 {
-    private static readonly HttpClient Http = new()
+    private static readonly HttpClient Http = CreateClient();
+
+    private static HttpClient CreateClient()
     {
-        BaseAddress = new Uri("http://127.0.0.1:17421"),
-        Timeout = TimeSpan.FromSeconds(15)
-    };
+        var c = new HttpClient
+        {
+            BaseAddress = new Uri("http://127.0.0.1:17421"),
+            Timeout = TimeSpan.FromSeconds(30)
+        };
+        c.DefaultRequestHeaders.ConnectionClose = true;
+        return c;
+    }
+
+    public async Task<bool> WaitForDaemonAsync(int timeoutMs = 6000)
+    {
+        var deadline = Environment.TickCount64 + timeoutMs;
+        while (Environment.TickCount64 < deadline)
+        {
+            try
+            {
+                using var resp = await Http.GetAsync("/api/health");
+                if (resp.IsSuccessStatusCode) return true;
+            }
+            catch
+            {
+            }
+            await Task.Delay(150);
+        }
+        return false;
+    }
 
     public async Task<JsonDocument?> GetJsonAsync(string path)
     {

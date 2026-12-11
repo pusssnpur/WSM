@@ -51,6 +51,22 @@
 
             <ScrollViewer Padding="28,20,28,28">
                 <StackPanel Spacing="16" MaxWidth="820">
+                    <InfoBar x:Name="RuntimeSetupBanner"
+                             Title="macOS Runtime Not Installed"
+                             Message="Install the macOS runtime to run Mac apps from your Windows Start Menu."
+                             Severity="Warning"
+                             IsOpen="False"
+                             IsClosable="False">
+                        <InfoBar.ActionButton>
+                            <Button x:Name="BannerInstallRuntimeBtn"
+                                    Content="Install macOS Runtime"
+                                    Style="{StaticResource AccentButtonStyle}"
+                                    Click="StartSetup_Click" />
+                        </InfoBar.ActionButton>
+                        <InfoBar.Content>
+                            <ProgressBar x:Name="BannerSetupProgress" Minimum="0" Maximum="100" Value="0" Visibility="Collapsed" Margin="0,0,0,8" />
+                        </InfoBar.Content>
+                    </InfoBar>
                     <InfoBar x:Name="StatusBanner" IsOpen="False" IsClosable="True" />
 
                     <!-- PAGE 1: RUNTIME & START MENU -->
