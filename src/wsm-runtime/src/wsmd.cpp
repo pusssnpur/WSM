@@ -2109,7 +2109,7 @@ int main() {
             std::vector<wsm::runtime::AppBundleInfo> all_apps;
             {
                 std::lock_guard<std::mutex> lk(apps_mu);
-                all_apps = apps.all();
+                all_apps = apps.list();
             }
             size_t count = 0;
             for (const auto& a : all_apps) {
@@ -2122,11 +2122,11 @@ int main() {
             }
             resp = http_response(200, "OK", "{\"ok\":true,\"count\":" + std::to_string(count) + "}");
         } else if (method == "GET" && path == "/api/settings/password") {
-            std::string pw, err;
-            if (wsm::runtime::read_runtime_password(wsm_root, pw, err)) {
+            std::string pw, pw_read_err;
+            if (wsm::runtime::read_runtime_password(wsm_root, pw, pw_read_err)) {
                 resp = http_response(200, "OK", "{\"ok\":true,\"password\":\"" + json_escape_str(pw) + "\"}");
             } else {
-                resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"" + json_escape_str(err) + "\"}");
+                resp = http_response(404, "Not Found", "{\"ok\":false,\"error\":\"" + json_escape_str(pw_read_err) + "\"}");
             }
         } else if (method == "POST" && path == "/api/settings/password") {
             std::string next_pw = extract_http_body(req);
